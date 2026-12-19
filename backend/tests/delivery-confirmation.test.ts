@@ -24,8 +24,8 @@ vi.mock("crypto", () => ({
   randomInt: vi.fn(() => 123456), // Return fixed OTP for tests
 }));
 
-// Import handler AFTER mocks are set up
-import { handler } from "../amplify/functions/delivery-confirmation/handler";
+// Import processEvent AFTER mocks are set up
+import { processEvent } from "../amplify/functions/delivery-confirmation/handler";
 
 // Per-test mock responses storage - use a single queue
 let mockResponses: Array<{ response: any }> = [];
@@ -70,6 +70,56 @@ function createTxError() {
   return err;
 }
 
+// Helper to create a valid APIGatewayProxyEvent for testing
+function createTestEvent(body: object, claims: Record<string, string>) {
+  return {
+    body: JSON.stringify(body),
+    headers: {},
+    multiValueHeaders: {},
+    httpMethod: "POST",
+    isBase64Encoded: false,
+    path: "/delivery",
+    pathParameters: null,
+    queryStringParameters: null,
+    multiValueQueryStringParameters: null,
+    stageVariables: null,
+    requestContext: {
+      authorizer: {
+        claims,
+      },
+      accountId: "123456789012",
+      apiId: "api-id",
+      httpMethod: "POST",
+      identity: {
+        accessKey: null,
+        accountId: null,
+        apiKey: null,
+        apiKeyId: null,
+        caller: null,
+        clientCert: null,
+        cognitoAuthenticationProvider: null,
+        cognitoAuthenticationType: null,
+        cognitoIdentityId: null,
+        cognitoIdentityPoolId: null,
+        principalOrgId: null,
+        sourceIp: "127.0.0.1",
+        user: null,
+        userAgent: "test-agent",
+        userArn: null,
+      },
+      path: "/delivery",
+      protocol: "HTTP/1.1",
+      requestId: "test-request-id",
+      requestTime: "19/Dec/2026:00:00:00 +0000",
+      requestTimeEpoch: 1703030400000,
+      resourceId: "resource-id",
+      resourcePath: "/delivery",
+      stage: "test",
+    },
+    resource: "/delivery",
+  };
+}
+
 describe("delivery-confirmation handler", () => {
   describe("dispatchDelivery", () => {
     it("should successfully dispatch a confirmed reservation", async () => {
@@ -95,8 +145,8 @@ describe("delivery-confirmation handler", () => {
       expectResponse({ Item: inventory }); // GetItemCommand
       expectResponse({}); // TransactWriteItemsCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "dispatchDelivery",
           arguments: {
             reservationId: "reservation-1",
@@ -104,19 +154,15 @@ describe("delivery-confirmation handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -132,8 +178,8 @@ describe("delivery-confirmation handler", () => {
     it("should return 404 if reservation not found", async () => {
       expectResponse({ Item: undefined }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "dispatchDelivery",
           arguments: {
             reservationId: "nonexistent",
@@ -141,19 +187,15 @@ describe("delivery-confirmation handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(404);
       expect(JSON.parse(result.body).error).toBe("Reservation not found");
@@ -172,8 +214,8 @@ describe("delivery-confirmation handler", () => {
 
       expectResponse({ Item: reservation }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "dispatchDelivery",
           arguments: {
             reservationId: "reservation-1",
@@ -181,19 +223,15 @@ describe("delivery-confirmation handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("must be confirmed before dispatch");
@@ -227,8 +265,8 @@ describe("delivery-confirmation handler", () => {
       expectResponse({ Item: inventory }); // Second GetItem inventory (stale read)
       expectResponse(createTxError()); // Second TransactWrite fails
 
-      const event1 = {
-        body: JSON.stringify({
+      const event1 = createTestEvent(
+        {
           operation: "dispatchDelivery",
           arguments: {
             reservationId: "reservation-1",
@@ -236,20 +274,16 @@ describe("delivery-confirmation handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const event2 = {
-        body: JSON.stringify({
+      const event2 = createTestEvent(
+        {
           operation: "dispatchDelivery",
           arguments: {
             reservationId: "reservation-1",
@@ -257,20 +291,16 @@ describe("delivery-confirmation handler", () => {
             volunteerName: "Bob Volunteer",
             volunteerPhone: "555-5678",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-2",
-              email: "volunteer2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-2",
+          email: "volunteer2@example.com",
+        }
+      );
 
-      const result1 = await handler(event1 as any);
-      const result2 = await handler(event2 as any);
+      const result1 = await processEvent(event1);
+      const result2 = await processEvent(event2);
 
       expect(result1.statusCode).toBe(200);
       expect(result2.statusCode).toBe(409);
@@ -316,8 +346,8 @@ describe("delivery-confirmation handler", () => {
       expectResponse({ Item: inventory }); // GetItem inventory
       expectResponse({}); // TransactWrite
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "confirmDelivery",
           arguments: {
             deliveryId: "delivery-1",
@@ -326,19 +356,15 @@ describe("delivery-confirmation handler", () => {
             verificationNotes: "All items received in good condition",
             gpsCoordinates: { latitude: 47.6062, longitude: -122.3321 },
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -362,8 +388,8 @@ describe("delivery-confirmation handler", () => {
 
       expectResponse({ Item: delivery }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "confirmDelivery",
           arguments: {
             deliveryId: "delivery-1",
@@ -372,19 +398,15 @@ describe("delivery-confirmation handler", () => {
             verificationNotes: "",
             gpsCoordinates: { latitude: 0, longitude: 0 },
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(401);
       expect(JSON.parse(result.body).error).toBe("Invalid OTP code");
@@ -405,8 +427,8 @@ describe("delivery-confirmation handler", () => {
 
       expectResponse({ Item: delivery }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "confirmDelivery",
           arguments: {
             deliveryId: "delivery-1",
@@ -415,19 +437,15 @@ describe("delivery-confirmation handler", () => {
             verificationNotes: "",
             gpsCoordinates: { latitude: 0, longitude: 0 },
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(401);
       expect(JSON.parse(result.body).error).toBe("OTP code has expired");
@@ -448,8 +466,8 @@ describe("delivery-confirmation handler", () => {
 
       expectResponse({ Item: delivery }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "confirmDelivery",
           arguments: {
             deliveryId: "delivery-1",
@@ -458,19 +476,15 @@ describe("delivery-confirmation handler", () => {
             verificationNotes: "",
             gpsCoordinates: { latitude: 0, longitude: 0 },
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("cannot be confirmed");
@@ -495,8 +509,8 @@ describe("delivery-confirmation handler", () => {
 
       expectResponse({ Item: delivery }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "confirmDelivery",
           arguments: {
             deliveryId: "delivery-1",
@@ -505,19 +519,15 @@ describe("delivery-confirmation handler", () => {
             verificationNotes: "",
             gpsCoordinates: { latitude: 47.6062, longitude: -122.3321 },
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(401);
       expect(JSON.parse(result.body).error).toBe("Invalid OTP code");
@@ -549,25 +559,21 @@ describe("delivery-confirmation handler", () => {
       expectResponse({ Item: reservation }); // GetItem reservation
       expectResponse({}); // TransactWrite
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "completeDelivery",
           arguments: {
             deliveryId: "delivery-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -589,25 +595,21 @@ describe("delivery-confirmation handler", () => {
 
       expectResponse({ Item: delivery }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "completeDelivery",
           arguments: {
             deliveryId: "delivery-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("must be verified before completion");

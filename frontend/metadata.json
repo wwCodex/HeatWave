@@ -1,0 +1,6 @@
+{
+  "name": "HeatWave",
+  "description": "Winter warmth and shelter donation coordination for donors, volunteers, shelters, and administrators.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
