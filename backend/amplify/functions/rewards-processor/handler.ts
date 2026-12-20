@@ -278,8 +278,7 @@ async function handleCheckRewardEligibility(
 ) {
   const { donationId } = args;
 
-  // Allow any authenticated user to check eligibility
-  // but verify they're authenticated
+  // Verify authentication
   if (!authUser) {
     return { statusCode: 401, body: JSON.stringify({ error: "Unauthorized" }) };
   }
@@ -300,6 +299,18 @@ async function handleCheckRewardEligibility(
   }
 
   const donation = unmarshall(getDonationResult.Item) as DonationItem;
+
+  // Authorization: Only the donor who owns this donation or an ADMIN can check eligibility
+  // This prevents enumeration of other donors' reward eligibility
+  const isOwner = donation.donorId === authUser.userId;
+  const isAdmin = authUser.isAdmin;
+
+  if (!isOwner && !isAdmin) {
+    return {
+      statusCode: 403,
+      body: JSON.stringify({ error: "Forbidden: You can only check eligibility for your own donations" }),
+    };
+  }
 
   // Check pickup status
   const pickups = await queryByIndex(PICKUP_TABLE, "byDonation", "donationId = :donationId", { ":donationId": donationId });

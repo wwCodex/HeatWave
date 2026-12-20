@@ -120,10 +120,8 @@ const schema = a.schema({
       allow.ownerDefinedIn("volunteerId").to(["read", "update"]),
       // Volunteers can create pickups (claim donations)
       allow.groups(["VOLUNTEER"]).to(["create"]),
-      // Donors can read pickups for their donations
-      allow.authenticated().to(["read"]), // Will filter by donationId.donorId in Lambda
-      // Shelters can read pickups for inventory tracking
-      allow.groups(["SHELTER"]).to(["read"]),
+      // Donors can read pickups for their donations - filtered in Lambda handler
+      // Shelters can read pickups for their inventory/deliveries - filtered in Lambda handler
       // Admins have full access
       allow.groups(["ADMIN"]).to(["read", "create", "update", "delete"]),
     ])

@@ -204,13 +204,14 @@ async function handleDispatchDelivery(
   await ddb.send(
     new TransactWriteItemsCommand({
       TransactItems: [
-        // Update reservation status
+        // Update reservation status - with condition to prevent concurrent dispatch
         {
           Update: {
             TableName: RESERVATION_TABLE,
             Key: marshall({ id: reservationId }),
             UpdateExpression:
               "SET #status = :status, dispatchedAt = :now, deliveryId = :deliveryId, updatedAt = :now",
+            ConditionExpression: "#status = :confirmed",
             ExpressionAttributeNames: {
               "#status": "status",
             },
@@ -218,6 +219,7 @@ async function handleDispatchDelivery(
               ":status": "DISPATCHED",
               ":now": now,
               ":deliveryId": deliveryId,
+              ":confirmed": "CONFIRMED",
             }),
           },
         },

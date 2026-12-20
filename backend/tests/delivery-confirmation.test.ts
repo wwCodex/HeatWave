@@ -306,6 +306,135 @@ describe("delivery-confirmation handler", () => {
       expect(result2.statusCode).toBe(409);
       expect(JSON.parse(result2.body).error).toContain("concurrent modification");
     });
+
+    // SECURITY FIX TESTS: Dispatch delivery authorization and concurrency
+    it("should reject duplicate dispatch of same reservation (idempotency)", async () => {
+      const reservation = {
+        id: "reservation-1",
+        inventoryId: "inventory-1",
+        shelterId: "shelter-1",
+        requestedByShelterId: "shelter-2",
+        requestedByShelterName: "Hope Shelter",
+        quantity: 5,
+        status: "CONFIRMED",
+      };
+
+      const inventory = {
+        id: "inventory-1",
+        shelterId: "shelter-1",
+        shelterName: "Warm Hearts Shelter",
+        availableQuantity: 5,
+        reservedQuantity: 5,
+      };
+
+      // First dispatch succeeds
+      expectResponse({ Item: reservation }); // GetItem reservation
+      expectResponse({ Item: inventory }); // GetItem inventory
+      expectResponse({}); // First TransactWrite succeeds
+
+      // Second dispatch fails - reservation status is now DISPATCHED, condition check fails
+      const txError = new Error("TransactionCanceledException");
+      txError.name = "TransactionCanceledException";
+      expectResponse({ Item: { ...reservation, status: "DISPATCHED" } }); // GetItem reservation (updated status)
+      expectResponse({ Item: inventory }); // GetItem inventory
+      expectResponse(txError); // TransactWrite fails due to condition check
+
+      const event = createTestEvent(
+        {
+          operation: "dispatchDelivery",
+          arguments: {
+            reservationId: "reservation-1",
+            volunteerId: "volunteer-1",
+            volunteerName: "Jane Volunteer",
+            volunteerPhone: "555-1234",
+          },
+        },
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
+
+      const result1 = await processEvent(event);
+      const result2 = await processEvent(event);
+
+      expect(result1.statusCode).toBe(200);
+      expect(result2.statusCode).toBe(409);
+      expect(JSON.parse(result2.body).error).toContain("concurrent modification");
+    });
+
+    it("should reject dispatch when reservation is in REQUESTED status (not confirmed)", async () => {
+      const reservation = {
+        id: "reservation-1",
+        inventoryId: "inventory-1",
+        shelterId: "shelter-1",
+        requestedByShelterId: "shelter-2",
+        requestedByShelterName: "Hope Shelter",
+        quantity: 5,
+        status: "REQUESTED", // Not confirmed yet
+      };
+
+      expectResponse({ Item: reservation }); // GetItemCommand
+
+      const event = createTestEvent(
+        {
+          operation: "dispatchDelivery",
+          arguments: {
+            reservationId: "reservation-1",
+            volunteerId: "volunteer-1",
+            volunteerName: "Jane Volunteer",
+            volunteerPhone: "555-1234",
+          },
+        },
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
+
+      const result = await processEvent(event);
+
+      expect(result.statusCode).toBe(409);
+      expect(JSON.parse(result.body).error).toContain("must be confirmed before dispatch");
+    });
+
+    it("should reject dispatch when reservation is already DISPATCHED", async () => {
+      const reservation = {
+        id: "reservation-1",
+        inventoryId: "inventory-1",
+        shelterId: "shelter-1",
+        requestedByShelterId: "shelter-2",
+        requestedByShelterName: "Hope Shelter",
+        quantity: 5,
+        status: "DISPATCHED", // Already dispatched
+      };
+
+      expectResponse({ Item: reservation }); // GetItemCommand
+
+      const event = createTestEvent(
+        {
+          operation: "dispatchDelivery",
+          arguments: {
+            reservationId: "reservation-1",
+            volunteerId: "volunteer-1",
+            volunteerName: "Jane Volunteer",
+            volunteerPhone: "555-1234",
+          },
+        },
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
+
+      const result = await processEvent(event);
+
+      expect(result.statusCode).toBe(409);
+      expect(JSON.parse(result.body).error).toContain("must be confirmed before dispatch");
+    });
   });
 
   describe("confirmDelivery", () => {

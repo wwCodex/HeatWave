@@ -601,5 +601,213 @@ describe("rewards-processor handler", () => {
       expect(body.eligible).toBe(false);
       expect(body.reason).toContain("not yet eligible");
     });
+
+    // SECURITY FIX TESTS: Authorization for checkRewardEligibility
+    it("should allow donor to check their own donation eligibility", async () => {
+      const donation = {
+        id: "donation-1",
+        donorId: "donor-1",
+        status: "INSPECTED",
+      };
+
+      const pickup = {
+        id: "pickup-1",
+        donationId: "donation-1",
+        status: "INSPECTION_COMPLETE",
+      };
+
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup
+      expectResponse({ Items: [] }); // Query reward - no existing reward
+
+      const event = {
+        body: JSON.stringify({
+          operation: "checkRewardEligibility",
+          arguments: {
+            donationId: "donation-1",
+          },
+        }),
+        requestContext: {
+          authorizer: {
+            claims: {
+              "cognito:groups": ["DONOR"],
+              sub: "donor-1", // Same as donation.donorId
+              email: "donor@example.com",
+            },
+          },
+        },
+      };
+
+      const result = await handler(event as any);
+
+      expect(result.statusCode).toBe(200);
+      const body = JSON.parse(result.body);
+      expect(body.eligible).toBe(true);
+    });
+
+    it("should reject donor checking another donor's donation eligibility", async () => {
+      const donation = {
+        id: "donation-1",
+        donorId: "other-donor",
+        status: "INSPECTED",
+      };
+
+      const pickup = {
+        id: "pickup-1",
+        donationId: "donation-1",
+        status: "INSPECTION_COMPLETE",
+      };
+
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup
+      expectResponse({ Items: [] }); // Query reward - no existing reward
+
+      const event = {
+        body: JSON.stringify({
+          operation: "checkRewardEligibility",
+          arguments: {
+            donationId: "donation-1",
+          },
+        }),
+        requestContext: {
+          authorizer: {
+            claims: {
+              "cognito:groups": ["DONOR"],
+              sub: "donor-1", // Different from donation.donorId
+              email: "donor@example.com",
+            },
+          },
+        },
+      };
+
+      const result = await handler(event as any);
+
+      expect(result.statusCode).toBe(403);
+      expect(JSON.parse(result.body).error).toBe("Forbidden: You can only check eligibility for your own donations");
+    });
+
+    it("should reject volunteer checking donation eligibility", async () => {
+      const donation = {
+        id: "donation-1",
+        donorId: "donor-1",
+        status: "INSPECTED",
+      };
+
+      const pickup = {
+        id: "pickup-1",
+        donationId: "donation-1",
+        status: "INSPECTION_COMPLETE",
+      };
+
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup
+      expectResponse({ Items: [] }); // Query reward - no existing reward
+
+      const event = {
+        body: JSON.stringify({
+          operation: "checkRewardEligibility",
+          arguments: {
+            donationId: "donation-1",
+          },
+        }),
+        requestContext: {
+          authorizer: {
+            claims: {
+              "cognito:groups": ["VOLUNTEER"],
+              sub: "volunteer-1",
+              email: "volunteer@example.com",
+            },
+          },
+        },
+      };
+
+      const result = await handler(event as any);
+
+      expect(result.statusCode).toBe(403);
+      expect(JSON.parse(result.body).error).toBe("Forbidden: You can only check eligibility for your own donations");
+    });
+
+    it("should reject shelter checking donation eligibility", async () => {
+      const donation = {
+        id: "donation-1",
+        donorId: "donor-1",
+        status: "INSPECTED",
+      };
+
+      const pickup = {
+        id: "pickup-1",
+        donationId: "donation-1",
+        status: "INSPECTION_COMPLETE",
+      };
+
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup
+      expectResponse({ Items: [] }); // Query reward - no existing reward
+
+      const event = {
+        body: JSON.stringify({
+          operation: "checkRewardEligibility",
+          arguments: {
+            donationId: "donation-1",
+          },
+        }),
+        requestContext: {
+          authorizer: {
+            claims: {
+              "cognito:groups": ["SHELTER"],
+              sub: "shelter-1",
+              email: "shelter@example.com",
+            },
+          },
+        },
+      };
+
+      const result = await handler(event as any);
+
+      expect(result.statusCode).toBe(403);
+      expect(JSON.parse(result.body).error).toBe("Forbidden: You can only check eligibility for your own donations");
+    });
+
+    it("should allow admin to check any donation eligibility", async () => {
+      const donation = {
+        id: "donation-1",
+        donorId: "donor-1",
+        status: "INSPECTED",
+      };
+
+      const pickup = {
+        id: "pickup-1",
+        donationId: "donation-1",
+        status: "INSPECTION_COMPLETE",
+      };
+
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup
+      expectResponse({ Items: [] }); // Query reward - no existing reward
+
+      const event = {
+        body: JSON.stringify({
+          operation: "checkRewardEligibility",
+          arguments: {
+            donationId: "donation-1",
+          },
+        }),
+        requestContext: {
+          authorizer: {
+            claims: {
+              "cognito:groups": ["ADMIN"],
+              sub: "admin-1",
+              email: "admin@example.com",
+            },
+          },
+        },
+      };
+
+      const result = await handler(event as any);
+
+      expect(result.statusCode).toBe(200);
+      const body = JSON.parse(result.body);
+      expect(body.eligible).toBe(true);
+    });
   });
 });
