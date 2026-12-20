@@ -10,6 +10,7 @@ import {
   rewardsService,
   shelterService,
 } from '../services';
+import { useAuthSession } from './useAuthSession';
 import type {
   ConfirmDeliveryOtpInput,
   CreateReservationInput,
@@ -48,6 +49,7 @@ const EMPTY_PUBLIC_METRICS: PublicImpactMetrics = {
  * honestly when endpoints are not yet configured.
  */
 export function useHeatWaveWorkspace({ onNotify }: UseHeatWaveWorkspaceOptions) {
+  const { currentUser } = useAuthSession();
   const [shelters] = useState<ShelterRecord[]>([]);
   const [donations] = useState<DonationRecord[]>([]);
   const [pickups] = useState<PickupRecord[]>([]);
@@ -93,20 +95,35 @@ export function useHeatWaveWorkspace({ onNotify }: UseHeatWaveWorkspaceOptions) 
   // Multi-step pickup operations
   const claimPickup = useCallback(
     (donationId: string) =>
-      runAction(() => pickupService.claimPickup(donationId), 'Pickup claimed.'),
-    [runAction]
+      runAction(
+        () =>
+          pickupService.claimPickup(
+            donationId,
+            currentUser?.id ?? '',
+            currentUser?.fullName ?? '',
+            currentUser?.phone ?? ''
+          ),
+        'Pickup claimed.'
+      ),
+    [runAction, currentUser]
   );
 
   const startPickup = useCallback(
     (pickupId: string) =>
-      runAction(() => pickupService.startPickup(pickupId), 'Pickup route started.'),
-    [runAction]
+      runAction(
+        () => pickupService.startPickup(pickupId, currentUser?.id ?? ''),
+        'Pickup route started.'
+      ),
+    [runAction, currentUser]
   );
 
   const confirmPickupArrival = useCallback(
     (pickupId: string) =>
-      runAction(() => pickupService.confirmPickupArrival(pickupId), 'Arrival confirmed.'),
-    [runAction]
+      runAction(
+        () => pickupService.confirmPickupArrival(pickupId, currentUser?.id ?? ''),
+        'Arrival confirmed.'
+      ),
+    [runAction, currentUser]
   );
 
   const verifyPickupOtp = useCallback(
@@ -149,8 +166,15 @@ export function useHeatWaveWorkspace({ onNotify }: UseHeatWaveWorkspaceOptions) 
 
   const confirmReservation = useCallback(
     (reservationId: string) =>
-      runAction(() => reservationService.confirmReservation(reservationId), 'Reservation confirmed.'),
-    [runAction]
+      runAction(
+        () =>
+          reservationService.confirmReservation(
+            reservationId,
+            currentUser?.shelterId ?? ''
+          ),
+        'Reservation confirmed.'
+      ),
+    [runAction, currentUser]
   );
 
   const rejectReservation = useCallback(
@@ -162,20 +186,35 @@ export function useHeatWaveWorkspace({ onNotify }: UseHeatWaveWorkspaceOptions) 
   // Multi-step delivery operations (no direct shortcut to delivered)
   const dispatchDelivery = useCallback(
     (input: DispatchDeliveryInput) =>
-      runAction(() => deliveryService.dispatchDelivery(input), 'Delivery dispatched.'),
-    [runAction]
+      runAction(
+        () =>
+          deliveryService.dispatchDelivery({
+            ...input,
+            volunteerId: input.volunteerId ?? currentUser?.id ?? '',
+            volunteerName: input.volunteerName ?? currentUser?.fullName ?? '',
+            volunteerPhone: input.volunteerPhone ?? currentUser?.phone ?? '',
+          }),
+        'Delivery dispatched.'
+      ),
+    [runAction, currentUser]
   );
 
   const markDeliveryEnRoute = useCallback(
     (deliveryId: string) =>
-      runAction(() => deliveryService.markEnRoute(deliveryId), 'Marked en route.'),
-    [runAction]
+      runAction(
+        () => deliveryService.markEnRoute(deliveryId, currentUser?.id ?? ''),
+        'Marked en route.'
+      ),
+    [runAction, currentUser]
   );
 
   const confirmDeliveryArrival = useCallback(
     (deliveryId: string) =>
-      runAction(() => deliveryService.confirmArrival(deliveryId), 'Delivery arrival confirmed.'),
-    [runAction]
+      runAction(
+        () => deliveryService.confirmArrival(deliveryId, currentUser?.id ?? ''),
+        'Delivery arrival confirmed.'
+      ),
+    [runAction, currentUser]
   );
 
   const confirmDeliveryOtp = useCallback(

@@ -24,8 +24,6 @@ export enum UserRole {
 
 /**
  * Exact Lambda function groups documented for the HeatWave backend.
- * Individual operation names inside each handler must be confirmed from the
- * actual handler source files before enabling requests.
  */
 export enum BackendFunctionGroup {
   DonationMatching = 'donation-matching',
@@ -35,16 +33,84 @@ export enum BackendFunctionGroup {
 }
 
 /**
- * Extensible status contracts awaiting exact enum members from the
- * Amplify Gen 2 schema (do not invent backend enum literals here).
+ * Exact Lambda operation names, verified from backend handler source
+ * (amplify/functions/<group>/handler.ts). These match the `operation` field sent in
+ * each POST request body.
  */
-export type DonationStatus = string;
-export type PickupStatus = string;
-export type ReservationStatus = string;
-export type DeliveryStatus = string;
+export const DonationMatchingOperation = {
+  CreateDonation: 'createDonation',
+  ClaimPickup: 'claimPickup',
+  StartPickup: 'startPickup',
+  ArrivePickup: 'arrivePickup',
+  VerifyPickupOTP: 'verifyPickupOTP',
+  SubmitPickupCollection: 'submitPickupCollection',
+} as const;
+
+export const InventoryReservationOperation = {
+  ReserveInventory: 'reserveInventory',
+  ConfirmReservation: 'confirmReservation',
+  RejectReservation: 'rejectReservation',
+} as const;
+
+export const DeliveryConfirmationOperation = {
+  DispatchDelivery: 'dispatchDelivery',
+  MarkEnRoute: 'markEnRoute',
+  MarkArrived: 'markArrived',
+  ConfirmDelivery: 'confirmDelivery',
+  CompleteDelivery: 'completeDelivery',
+} as const;
+
+export const RewardsProcessorOperation = {
+  AwardRewardPoints: 'awardRewardPoints',
+  CheckRewardEligibility: 'checkRewardEligibility',
+} as const;
+
+/**
+ * Exact status enum values from the Amplify Gen 2 schema (amplify/data/resource.ts).
+ * Replaces the previous extensible string contracts now that the backend
+ * contract has been verified.
+ */
+export type DonationStatus =
+  | 'PENDING'
+  | 'AVAILABLE'
+  | 'CLAIMED'
+  | 'PICKED_UP'
+  | 'INSPECTED'
+  | 'IN_INVENTORY'
+  | 'RESERVED'
+  | 'DELIVERED'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export type PickupStatus =
+  | 'ASSIGNED'
+  | 'EN_ROUTE'
+  | 'ARRIVED'
+  | 'COLLECTED'
+  | 'INSPECTION_COMPLETE'
+  | 'CANCELLED';
+
+export type ReservationStatus =
+  | 'REQUESTED'
+  | 'CONFIRMED'
+  | 'DISPATCHED'
+  | 'DELIVERED'
+  | 'COMPLETED'
+  | 'CANCELLED'
+  | 'REJECTED';
+
+export type DeliveryStatus =
+  | 'DISPATCHED'
+  | 'EN_ROUTE'
+  | 'ARRIVED'
+  | 'VERIFIED'
+  | 'COMPLETED'
+  | 'CANCELLED';
+
+export type RewardStatus = 'PENDING' | 'AWARDED' | 'REVOKED';
+
 export type InventoryItemStatus = string;
 export type ShelterVerificationStatus = string;
-export type RewardStatus = string;
 
 /**
  * Authenticated profile shape returned by the backend UserProfile model.

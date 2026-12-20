@@ -65,6 +65,12 @@ export interface CreateDonationInput {
   itemCount: number;
   notes: string;
   shelterId: string;
+  // Backend-required field not previously in the frontend input:
+  condition: string;
+  // Auth-derived (donorId = authenticated user's Cognito sub). Provided by the
+  // workspace hook from the current session; optional here so existing callers
+  // are not forced to pass it directly.
+  donorId?: string;
 }
 
 export interface PublicImpactMetrics {

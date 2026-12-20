@@ -39,6 +39,7 @@ export function DonorDashboard({
 
   const [category, setCategory] = useState<string>(ITEM_CATEGORY_OPTIONS[0]);
   const [itemCount, setItemCount] = useState(6);
+  const [condition, setCondition] = useState<string>('Good');
   const [neighborhood, setNeighborhood] = useState<string>(
     user?.pickupNeighborhood || NEIGHBORHOOD_OPTIONS[0]
   );
@@ -83,6 +84,7 @@ export function DonorDashboard({
       pickupWindow: pickupWindow.trim() || 'Tomorrow, 4:00 PM – 6:00 PM',
       category,
       itemCount: Math.max(1, Number(itemCount) || 1),
+      condition,
       notes: notes.trim() || 'Clean, folded winter items placed by the front entrance.',
       shelterId,
     });
@@ -196,6 +198,21 @@ export function DonorDashboard({
                 </select>
               </label>
             </div>
+
+            <label className="flex flex-col gap-gutter-xs">
+              <span className="font-label text-label-md text-the-gorge dark:text-[#EAF2F7]">
+                Item condition
+              </span>
+              <select
+                value={condition}
+                onChange={(e) => setCondition(e.target.value)}
+                className={inputClass}
+              >
+                <option value="Good">Good</option>
+                <option value="Fair">Fair</option>
+                <option value="New">New</option>
+              </select>
+            </label>
 
             <label className="flex flex-col gap-gutter-xs">
               <span className="font-label text-label-md text-the-gorge dark:text-[#EAF2F7]">

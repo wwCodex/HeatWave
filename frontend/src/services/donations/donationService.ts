@@ -1,11 +1,11 @@
-import { BackendFunctionGroup, DonationRecord } from '../../types/backend';
+import { BackendFunctionGroup, DonationMatchingOperation, DonationRecord } from '../../types/backend';
 import { CreateDonationInput } from '../../types/heatwave';
 import { ApiClient, BackendNotConfiguredError, heatWaveApiClient } from '../api';
 
 /**
  * Donation & `donation-matching` Lambda group interface.
- * Exact Lambda operation names and payload field shapes must be aligned once
- * the Amplify Gen 2 `donation-matching` handler source is supplied.
+ * Operation names and payload field shapes verified against the
+ * `donation-matching` handler source.
  */
 export interface DonationService {
   listDonations(filters?: { donorId?: string; shelterId?: string; volunteerId?: string }): Promise<DonationRecord[]>;
@@ -17,24 +17,45 @@ export interface DonationService {
 export function createDonationService(client: ApiClient = heatWaveApiClient): DonationService {
   return {
     async listDonations() {
-      throw new BackendNotConfiguredError('donations.list', BackendFunctionGroup.DonationMatching);
+      throw new BackendNotConfiguredError('donations.list');
     },
 
-    async createDonation() {
-      throw new BackendNotConfiguredError('donations.create', BackendFunctionGroup.DonationMatching);
+    async createDonation(input) {
+      return client.invokeFunctionGroup<DonationRecord>({
+        functionGroup: BackendFunctionGroup.DonationMatching,
+        operation: DonationMatchingOperation.CreateDonation,
+        payload: {
+          donorId: input.donorId,
+          category: input.category,
+          quantity: input.itemCount,
+          condition: input.condition,
+          subCategory: undefined,
+          size: undefined,
+          donorName: undefined,
+          donorPhone: undefined,
+          description: input.notes,
+          pickupInstructions: undefined,
+          preferredPickupDate: undefined,
+          preferredPickupTimeWindow: input.pickupWindow,
+          photos: undefined,
+        },
+      });
     },
 
     async cancelDonation() {
-      throw new BackendNotConfiguredError('donations.cancel', BackendFunctionGroup.DonationMatching);
+      throw new BackendNotConfiguredError(
+        'donations.cancel',
+        BackendFunctionGroup.DonationMatching,
+        'No cancelDonation operation exists in the donation-matching handler.'
+      );
     },
 
-    async requestDonationMatch(donationId) {
-      return client.invokeFunctionGroup<DonationRecord>({
-        functionGroup: BackendFunctionGroup.DonationMatching,
-        // Operation literal intentionally requires confirmation from backend handler source.
-        operation: 'PENDING_BACKEND_OPERATION_DONATION_MATCH',
-        payload: { donationId },
-      });
+    async requestDonationMatch() {
+      throw new BackendNotConfiguredError(
+        'donations.match',
+        BackendFunctionGroup.DonationMatching,
+        'No donation-match operation exists in the donation-matching handler.'
+      );
     },
   };
 }

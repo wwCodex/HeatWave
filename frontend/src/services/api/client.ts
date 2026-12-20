@@ -137,7 +137,8 @@ export function createApiClient(initialConfig?: HeatWaveApiConfig): ApiClient {
       path,
       operation,
       functionGroup,
-      body: { operation, payload },
+      // The Lambda handlers expect { operation, arguments } in the request body.
+      body: { operation, arguments: payload },
       signal,
     });
   };

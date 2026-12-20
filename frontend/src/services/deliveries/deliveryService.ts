@@ -1,4 +1,4 @@
-import { BackendFunctionGroup, DeliveryRecord } from '../../types/backend';
+import { BackendFunctionGroup, DeliveryConfirmationOperation, DeliveryRecord } from '../../types/backend';
 import { ApiClient, BackendNotConfiguredError, heatWaveApiClient } from '../api';
 
 export interface DispatchDeliveryInput {
@@ -6,6 +6,11 @@ export interface DispatchDeliveryInput {
   pickupId: string;
   reservationId: string;
   shelterId: string;
+  // Auth-derived (volunteerId/Name/Phone = authenticated user's profile for VOLUNTEER role).
+  // Provided by the workspace hook from the current session.
+  volunteerId?: string;
+  volunteerName?: string;
+  volunteerPhone?: string;
 }
 
 export interface ConfirmDeliveryOtpInput {
@@ -17,12 +22,14 @@ export interface ConfirmDeliveryOtpInput {
  * Multi-step Delivery & `delivery-confirmation` Lambda group interface.
  * Enforces every required transition (never skips directly to delivered):
  *   dispatch -> en-route -> arrival -> delivery OTP confirm -> completion
+ * Operation names and argument fields verified against the
+ * `delivery-confirmation` handler source.
  */
 export interface DeliveryService {
   listDeliveries(filters?: { shelterId?: string; volunteerId?: string }): Promise<DeliveryRecord[]>;
   dispatchDelivery(input: DispatchDeliveryInput): Promise<DeliveryRecord>;
-  markEnRoute(deliveryId: string): Promise<DeliveryRecord>;
-  confirmArrival(deliveryId: string): Promise<DeliveryRecord>;
+  markEnRoute(deliveryId: string, volunteerId: string): Promise<DeliveryRecord>;
+  confirmArrival(deliveryId: string, volunteerId: string): Promise<DeliveryRecord>;
   confirmDeliveryOtp(input: ConfirmDeliveryOtpInput): Promise<DeliveryRecord>;
   completeDelivery(deliveryId: string): Promise<DeliveryRecord>;
 }
@@ -39,39 +46,44 @@ export function createDeliveryService(client: ApiClient = heatWaveApiClient): De
     async dispatchDelivery(input) {
       return client.invokeFunctionGroup<DeliveryRecord>({
         functionGroup: BackendFunctionGroup.DeliveryConfirmation,
-        operation: 'PENDING_BACKEND_OPERATION_DELIVERY_DISPATCH',
-        payload: input,
+        operation: DeliveryConfirmationOperation.DispatchDelivery,
+        payload: {
+          reservationId: input.reservationId,
+          volunteerId: input.volunteerId,
+          volunteerName: input.volunteerName,
+          volunteerPhone: input.volunteerPhone,
+        },
       });
     },
 
-    async markEnRoute(deliveryId) {
+    async markEnRoute(deliveryId, volunteerId) {
       return client.invokeFunctionGroup<DeliveryRecord>({
         functionGroup: BackendFunctionGroup.DeliveryConfirmation,
-        operation: 'PENDING_BACKEND_OPERATION_DELIVERY_EN_ROUTE',
-        payload: { deliveryId },
+        operation: DeliveryConfirmationOperation.MarkEnRoute,
+        payload: { deliveryId, volunteerId },
       });
     },
 
-    async confirmArrival(deliveryId) {
+    async confirmArrival(deliveryId, volunteerId) {
       return client.invokeFunctionGroup<DeliveryRecord>({
         functionGroup: BackendFunctionGroup.DeliveryConfirmation,
-        operation: 'PENDING_BACKEND_OPERATION_DELIVERY_ARRIVAL',
-        payload: { deliveryId },
+        operation: DeliveryConfirmationOperation.MarkArrived,
+        payload: { deliveryId, volunteerId },
       });
     },
 
     async confirmDeliveryOtp(input) {
       return client.invokeFunctionGroup<DeliveryRecord>({
         functionGroup: BackendFunctionGroup.DeliveryConfirmation,
-        operation: 'PENDING_BACKEND_OPERATION_DELIVERY_OTP_CONFIRM',
-        payload: input,
+        operation: DeliveryConfirmationOperation.ConfirmDelivery,
+        payload: { deliveryId: input.deliveryId, otpCode: input.otpCode },
       });
     },
 
     async completeDelivery(deliveryId) {
       return client.invokeFunctionGroup<DeliveryRecord>({
         functionGroup: BackendFunctionGroup.DeliveryConfirmation,
-        operation: 'PENDING_BACKEND_OPERATION_DELIVERY_COMPLETE',
+        operation: DeliveryConfirmationOperation.CompleteDelivery,
         payload: { deliveryId },
       });
     },
