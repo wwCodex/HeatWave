@@ -22,6 +22,10 @@ vi.mock("@aws-sdk/util-dynamodb", () => ({
 vi.mock("crypto", () => ({
   randomUUID: vi.fn(),
   randomInt: vi.fn(() => 123456),
+  createHash: vi.fn(() => ({
+    update: vi.fn().mockReturnThis(),
+    digest: vi.fn(() => "mocked-digest"),
+  })),
 }));
 
 // Test utilities
@@ -234,8 +238,25 @@ describe("Donation Matching - submitPickupCollection (Inspection)", () => {
     id: pickupId,
     donationId,
     volunteerId,
-    status: "ASSIGNED",
+    status: "ARRIVED",
+    otpVerified: true,
+    otpCode: "123456",
     assignedAt: new Date().toISOString(),
+  };
+
+  const volunteerProfile = {
+    userId: volunteerId,
+    email: "volunteer@example.com",
+    role: "VOLUNTEER",
+    shelterId: "shelter-1",
+  };
+
+  const shelterProfile = {
+    userId: "shelter-1",
+    email: "shelter@example.com",
+    role: "SHELTER",
+    shelterName: "Receiving Shelter",
+    isActive: true,
   };
 
   const baseDonation = {
@@ -265,7 +286,9 @@ describe("Donation Matching - submitPickupCollection (Inspection)", () => {
 
     mockSend
       .mockResolvedValueOnce({ Item: basePickup }) // Get pickup
+      .mockResolvedValueOnce({ Item: volunteerProfile }) // Get volunteer profile
       .mockResolvedValueOnce({ Item: baseDonation }) // Get donation
+      .mockResolvedValueOnce({ Item: shelterProfile }) // Get receiving shelter profile
       .mockResolvedValueOnce({}); // TransactWriteItems
 
     const event = createAuthorizedEvent({
@@ -295,9 +318,11 @@ describe("Donation Matching - submitPickupCollection (Inspection)", () => {
     (randomUUID as any).mockReturnValue("inventory-1");
 
     mockSend
-      .mockResolvedValueOnce({ Item: basePickup })
-      .mockResolvedValueOnce({ Item: baseDonation })
-      .mockResolvedValueOnce({});
+      .mockResolvedValueOnce({ Item: basePickup }) // Get pickup
+      .mockResolvedValueOnce({ Item: volunteerProfile }) // Get volunteer profile
+      .mockResolvedValueOnce({ Item: baseDonation }) // Get donation
+      .mockResolvedValueOnce({ Item: shelterProfile }) // Get receiving shelter profile
+      .mockResolvedValueOnce({}); // TransactWriteItems
 
     const event = createAuthorizedEvent({
       operation: "submitPickupCollection",
@@ -319,9 +344,11 @@ describe("Donation Matching - submitPickupCollection (Inspection)", () => {
     // First inspection succeeds
     (randomUUID as any).mockReturnValue("inventory-1");
     mockSend
-      .mockResolvedValueOnce({ Item: basePickup })
-      .mockResolvedValueOnce({ Item: baseDonation })
-      .mockResolvedValueOnce({});
+      .mockResolvedValueOnce({ Item: basePickup }) // Get pickup
+      .mockResolvedValueOnce({ Item: volunteerProfile }) // Get volunteer profile
+      .mockResolvedValueOnce({ Item: baseDonation }) // Get donation
+      .mockResolvedValueOnce({ Item: shelterProfile }) // Get receiving shelter profile
+      .mockResolvedValueOnce({}); // TransactWriteItems
 
     const event1 = createAuthorizedEvent({
       operation: "submitPickupCollection",
@@ -331,11 +358,11 @@ describe("Donation Matching - submitPickupCollection (Inspection)", () => {
     const result1 = await donationMatchingHandler(event1);
     expect(result1.statusCode).toBe(200);
 
-    // Second inspection - pickup status is now INSPECTION_COMPLETE
+    // Second submission - pickup is already INSPECTION_COMPLETE -> idempotent replay (200)
     const completedPickup = { ...basePickup, status: "INSPECTION_COMPLETE" };
     mockSend
-      .mockResolvedValueOnce({ Item: completedPickup })
-      .mockResolvedValueOnce({ Item: baseDonation });
+      .mockResolvedValueOnce({ Item: completedPickup }) // Get pickup (replay short-circuits)
+      .mockResolvedValueOnce({ Item: { ...baseDonation, status: "INSPECTED" } }); // Get donation (updated by first submission)
 
     const event2 = createAuthorizedEvent({
       operation: "submitPickupCollection",
@@ -345,10 +372,9 @@ describe("Donation Matching - submitPickupCollection (Inspection)", () => {
     const result2 = await donationMatchingHandler(event2);
     const body2 = JSON.parse(result2.body);
 
-    // Currently the handler allows this - it only checks for ASSIGNED, EN_ROUTE, ARRIVED
-    // This is a BUG - should reject duplicate inspection
-    expect(result2.statusCode).toBe(409); // Expected but currently fails
-    expect(body2.error).toContain("cannot be collected");
+    // Idempotent replay: duplicate collection submission returns 200 with current state
+    expect(result2.statusCode).toBe(200);
+    expect(body2.donation.status).toBe("INSPECTED");
   });
 });
 
@@ -558,8 +584,8 @@ describe("Rewards Processor - awardRewardPoints", () => {
 
     mockSend
       .mockResolvedValueOnce({ Item: baseDonation })
-      .mockResolvedValueOnce({ Items: [basePickup] })
-      .mockResolvedValueOnce({ Items: [existingReward] }); // Reward already exists
+      .mockResolvedValueOnce({ Items: [basePickup] }) // Query pickups
+      .mockResolvedValueOnce({ Item: existingReward }); // GetItem reward - already AWARDED
 
     const event = createAuthorizedEvent({
       operation: "awardRewardPoints",
@@ -603,6 +629,7 @@ describe("Delivery Confirmation - confirmDelivery", () => {
     id: deliveryId,
     reservationId,
     inventoryId,
+    destinationInventoryId: "dest-inventory-1",
     fromShelterId,
     fromShelterName: "Shelter One",
     toShelterId,
@@ -661,7 +688,9 @@ describe("Delivery Confirmation - confirmDelivery", () => {
   });
 
   it("SCENARIO 8: should reject delivery confirmation with incorrect OTP", async () => {
-    mockSend.mockResolvedValueOnce({ Item: baseDelivery });
+    mockSend
+      .mockResolvedValueOnce({ Item: baseDelivery }) // Get delivery
+      .mockResolvedValueOnce({ Attributes: { otpAttempts: 1 } }); // UpdateItem: OTP failure counter
 
     const event = createAuthorizedEvent({
       operation: "confirmDelivery",

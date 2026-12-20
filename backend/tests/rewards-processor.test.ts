@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import type { APIGatewayProxyEvent } from "aws-lambda";
 
 // Define mocks using vi.hoisted so they're available before imports
 const { mockDdbSend } = vi.hoisted(() => ({
@@ -22,8 +23,8 @@ vi.mock("crypto", () => ({
   randomUUID: vi.fn(() => "test-uuid-reward"),
 }));
 
-// Import handler AFTER mocks are set up
-import { handler } from "../amplify/functions/rewards-processor/handler";
+// Import processEvent AFTER mocks are set up
+import { processEvent } from "../amplify/functions/rewards-processor/handler";
 
 // Per-test mock responses storage - use a single queue
 let mockResponses: Array<{ response: any }> = [];
@@ -64,9 +65,62 @@ function expectResponse(response: any) {
 }
 
 function createTxError() {
-  const err = new Error("TransactionCanceledException");
+  const err = new Error("TransactionCanceledException") as Error & {
+    cancellationReasons?: Array<{ Code?: string }>;
+  };
   err.name = "TransactionCanceledException";
+  err.cancellationReasons = [{ Code: "ConditionalCheckFailed" }];
   return err;
+}
+
+// Helper to create a valid APIGatewayProxyEvent for testing
+function createTestEvent(body: object, claims: Record<string, string>): APIGatewayProxyEvent {
+  return {
+    body: JSON.stringify(body),
+    headers: {},
+    multiValueHeaders: {},
+    httpMethod: "POST",
+    isBase64Encoded: false,
+    path: "/rewards",
+    pathParameters: null,
+    queryStringParameters: null,
+    multiValueQueryStringParameters: null,
+    stageVariables: null,
+    requestContext: {
+      authorizer: {
+        claims,
+      },
+      accountId: "123456789012",
+      apiId: "api-id",
+      httpMethod: "POST",
+      identity: {
+        accessKey: null,
+        accountId: null,
+        apiKey: null,
+        apiKeyId: null,
+        caller: null,
+        clientCert: null,
+        cognitoAuthenticationProvider: null,
+        cognitoAuthenticationType: null,
+        cognitoIdentityId: null,
+        cognitoIdentityPoolId: null,
+        principalOrgId: null,
+        sourceIp: "127.0.0.1",
+        user: null,
+        userAgent: "test-agent",
+        userArn: null,
+      },
+      path: "/rewards",
+      protocol: "HTTP/1.1",
+      requestId: "test-request-id",
+      requestTime: "19/Dec/2026:00:00:00 +0000",
+      requestTimeEpoch: 1703030400000,
+      resourceId: "resource-id",
+      resourcePath: "/rewards",
+      stage: "test",
+    },
+    resource: "/rewards",
+  };
 }
 
 describe("rewards-processor handler", () => {
@@ -92,12 +146,12 @@ describe("rewards-processor handler", () => {
 
       expectResponse({ Item: donation }); // GetItem donation
       expectResponse({ Items: [pickup] }); // Query pickup by donation
-      expectResponse({ Items: [] }); // Query reward by donation (none)
+      expectResponse({}); // GetItem reward by deterministic id (none existing)
       expectResponse({ Item: profile }); // GetItem profile
       expectResponse({}); // TransactWrite
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -105,23 +159,19 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Donation verified and picked up",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
-      expect(body.id).toBe("test-uuid-reward");
+      expect(body.id).toBe("reward#donation-1"); // deterministic id
       expect(body.donorId).toBe("donor-1");
       expect(body.donationId).toBe("donation-1");
       expect(body.points).toBe(50);
@@ -133,8 +183,8 @@ describe("rewards-processor handler", () => {
     it("should return 404 if donation not found", async () => {
       expectResponse({ Item: undefined }); // GetItem donation
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -142,19 +192,15 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Test",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(404);
       expect(JSON.parse(result.body).error).toBe("Donation not found");
@@ -169,8 +215,8 @@ describe("rewards-processor handler", () => {
 
       expectResponse({ Item: donation }); // GetItem donation
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -178,19 +224,15 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Test",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(403);
       expect(JSON.parse(result.body).error).toBe("Donation does not belong to this donor");
@@ -205,8 +247,8 @@ describe("rewards-processor handler", () => {
 
       expectResponse({ Item: donation }); // GetItem donation
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -214,19 +256,15 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Test",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("must be inspected before rewards");
@@ -242,8 +280,8 @@ describe("rewards-processor handler", () => {
       expectResponse({ Item: donation }); // GetItem donation
       expectResponse({ Items: [] }); // Query pickup - no pickup
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -251,19 +289,15 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Test",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toBe("No pickup record found for this donation");
@@ -285,8 +319,8 @@ describe("rewards-processor handler", () => {
       expectResponse({ Item: donation }); // GetItem donation
       expectResponse({ Items: [pickup] }); // Query pickup
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -294,19 +328,15 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Test",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("inspection not complete");
@@ -334,10 +364,10 @@ describe("rewards-processor handler", () => {
 
       expectResponse({ Item: donation }); // GetItem donation
       expectResponse({ Items: [pickup] }); // Query pickup
-      expectResponse({ Items: [existingReward] }); // Query reward - existing reward
+      expectResponse({ Item: existingReward }); // GetItem reward - existing reward (deterministic id)
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -345,19 +375,15 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Test",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toBe("Reward already awarded for this donation");
@@ -381,8 +407,8 @@ describe("rewards-processor handler", () => {
       expectResponse({ Items: [] }); // Query reward - no existing reward
       expectResponse({ Item: undefined }); // GetItem profile - not found
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -390,53 +416,45 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Test",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(404);
       expect(JSON.parse(result.body).error).toBe("Donor profile not found");
     });
 
     it("should return 400 for missing or invalid fields", async () => {
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
             // missing donationId, points, reason
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(400);
       expect(JSON.parse(result.body).error).toBe("Missing or invalid required fields");
     });
 
     it("should return 400 for zero or negative points", async () => {
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -444,22 +462,208 @@ describe("rewards-processor handler", () => {
             points: 0,
             reason: "Test",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(400);
       expect(JSON.parse(result.body).error).toBe("Missing or invalid required fields");
+    });
+
+    it("should reject non-integer points (NaN prevention)", async () => {
+      const event = createTestEvent(
+        {
+          operation: "awardRewardPoints",
+          arguments: {
+            donorId: "donor-1",
+            donationId: "donation-1",
+            points: NaN,
+            reason: "Test",
+          },
+        },
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
+
+      const result = await processEvent(event);
+
+      expect(result.statusCode).toBe(400);
+      expect(JSON.parse(result.body).error).toBe("Missing or invalid required fields");
+    });
+
+    it("should handle missing rewardPoints and totalDonations fields safely", async () => {
+      const donation = {
+        id: "donation-1",
+        donorId: "donor-1",
+        status: "INSPECTED",
+      };
+
+      const pickup = {
+        id: "pickup-1",
+        donationId: "donation-1",
+        status: "INSPECTION_COMPLETE",
+      };
+
+      const profile = {
+        userId: "donor-1",
+        // rewardPoints and totalDonations intentionally missing
+      };
+
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup by donation
+      expectResponse({}); // GetItem reward by deterministic id (none existing)
+      expectResponse({ Item: profile }); // GetItem profile (missing numeric fields)
+      expectResponse({}); // TransactWrite
+
+      const event = createTestEvent(
+        {
+          operation: "awardRewardPoints",
+          arguments: {
+            donorId: "donor-1",
+            donationId: "donation-1",
+            points: 50,
+            reason: "Test",
+          },
+        },
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
+
+      const result = await processEvent(event);
+
+      expect(result.statusCode).toBe(200);
+      const body = JSON.parse(result.body);
+      expect(body.id).toBe("reward#donation-1");
+      expect(body.donorProfile.rewardPoints).toBe(50); // 0 + 50 (missing defaults to 0)
+      expect(body.donorProfile.totalDonations).toBe(1); // 0 + 1 (missing defaults to 0)
+    });
+
+    it("should return 409 on idempotent retry (reward already exists)", async () => {
+      const donation = {
+        id: "donation-1",
+        donorId: "donor-1",
+        status: "INSPECTED",
+      };
+
+      const pickup = {
+        id: "pickup-1",
+        donationId: "donation-1",
+        status: "INSPECTION_COMPLETE",
+      };
+
+      const existingReward = {
+        id: "reward#donation-1",
+        donorId: "donor-1",
+        donationId: "donation-1",
+        status: "AWARDED",
+      };
+
+      // First request: no existing reward, succeeds
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup
+      expectResponse({}); // GetItem reward (none existing)
+      expectResponse({ Item: { userId: "donor-1", rewardPoints: 100, totalDonations: 5 } }); // GetItem profile
+      expectResponse({}); // TransactWrite
+
+      const event = createTestEvent(
+        {
+          operation: "awardRewardPoints",
+          arguments: {
+            donorId: "donor-1",
+            donationId: "donation-1",
+            points: 50,
+            reason: "Test",
+          },
+        },
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
+
+      const result = await processEvent(event);
+      expect(result.statusCode).toBe(200);
+
+      // Second request: same donationId, reward already exists → 409 (idempotent)
+      // Reset mock responses for the retry
+      mockResponses.length = 0;
+      responseIndex = 0;
+
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup
+      expectResponse({ Item: existingReward }); // GetItem reward - existing AWARDED reward
+
+      const retryResult = await processEvent(event);
+      expect(retryResult.statusCode).toBe(409);
+      expect(JSON.parse(retryResult.body).error).toBe("Reward already awarded for this donation");
+    });
+
+    it("should return 409 when transaction is cancelled (concurrent duplicate)", async () => {
+      const donation = {
+        id: "donation-1",
+        donorId: "donor-1",
+        status: "INSPECTED",
+      };
+
+      const pickup = {
+        id: "pickup-1",
+        donationId: "donation-1",
+        status: "INSPECTION_COMPLETE",
+      };
+
+      const profile = {
+        userId: "donor-1",
+        rewardPoints: 100,
+        totalDonations: 5,
+      };
+
+      expectResponse({ Item: donation }); // GetItem donation
+      expectResponse({ Items: [pickup] }); // Query pickup
+      expectResponse({}); // GetItem reward (none existing - pre-check passes)
+      expectResponse({ Item: profile }); // GetItem profile
+      // TransactWrite throws TransactionCanceledException (concurrent duplicate)
+
+      const txError = new Error("TransactionCanceledException") as Error & {
+        cancellationReasons?: Array<{ Code?: string }>;
+      };
+      txError.name = "TransactionCanceledException";
+      txError.cancellationReasons = [{ Code: "ConditionalCheckFailed" }];
+      expectResponse(txError);
+
+      const event = createTestEvent(
+        {
+          operation: "awardRewardPoints",
+          arguments: {
+            donorId: "donor-1",
+            donationId: "donation-1",
+            points: 50,
+            reason: "Test",
+          },
+        },
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
+
+      const result = await processEvent(event);
+
+      expect(result.statusCode).toBe(409);
+      expect(JSON.parse(result.body).error).toBe("Reward already awarded for this donation");
     });
 
     // NEW TEST: Donor attempts to award themselves reward points (unauthorized)
@@ -486,12 +690,12 @@ describe("rewards-processor handler", () => {
 
       expectResponse({ Item: donation }); // GetItem donation
       expectResponse({ Items: [pickup] }); // Query pickup
-      expectResponse({ Items: [] }); // Query reward - no existing reward
+      expectResponse({}); // GetItem reward by deterministic id (none existing)
       expectResponse({ Item: profile }); // GetItem profile
       expectResponse({}); // TransactWrite
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "awardRewardPoints",
           arguments: {
             donorId: "donor-1",
@@ -499,19 +703,15 @@ describe("rewards-processor handler", () => {
             points: 50,
             reason: "Self-awarded",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["DONOR"], // Non-admin user
-              sub: "donor-1",
-              email: "donor@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "DONOR", // Non-admin user
+          sub: "donor-1",
+          email: "donor@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       // Should reject with 403 because user is not ADMIN
       expect(result.statusCode).toBe(403);
@@ -537,25 +737,21 @@ describe("rewards-processor handler", () => {
       expectResponse({ Items: [pickup] }); // Query pickup
       expectResponse({ Items: [] }); // Query reward - no existing reward
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "checkRewardEligibility",
           arguments: {
             donationId: "donation-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -576,25 +772,21 @@ describe("rewards-processor handler", () => {
       expectResponse({ Items: [] }); // Query pickup
       expectResponse({ Items: [] }); // Query reward
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "checkRewardEligibility",
           arguments: {
             donationId: "donation-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -620,25 +812,21 @@ describe("rewards-processor handler", () => {
       expectResponse({ Items: [pickup] }); // Query pickup
       expectResponse({ Items: [] }); // Query reward - no existing reward
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "checkRewardEligibility",
           arguments: {
             donationId: "donation-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["DONOR"],
-              sub: "donor-1", // Same as donation.donorId
-              email: "donor@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "DONOR",
+          sub: "donor-1", // Same as donation.donorId
+          email: "donor@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -662,25 +850,21 @@ describe("rewards-processor handler", () => {
       expectResponse({ Items: [pickup] }); // Query pickup
       expectResponse({ Items: [] }); // Query reward - no existing reward
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "checkRewardEligibility",
           arguments: {
             donationId: "donation-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["DONOR"],
-              sub: "donor-1", // Different from donation.donorId
-              email: "donor@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "DONOR",
+          sub: "donor-1", // Different from donation.donorId
+          email: "donor@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(403);
       expect(JSON.parse(result.body).error).toBe("Forbidden: You can only check eligibility for your own donations");
@@ -703,25 +887,21 @@ describe("rewards-processor handler", () => {
       expectResponse({ Items: [pickup] }); // Query pickup
       expectResponse({ Items: [] }); // Query reward - no existing reward
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "checkRewardEligibility",
           arguments: {
             donationId: "donation-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(403);
       expect(JSON.parse(result.body).error).toBe("Forbidden: You can only check eligibility for your own donations");
@@ -744,25 +924,21 @@ describe("rewards-processor handler", () => {
       expectResponse({ Items: [pickup] }); // Query pickup
       expectResponse({ Items: [] }); // Query reward - no existing reward
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "checkRewardEligibility",
           arguments: {
             donationId: "donation-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-1",
-              email: "shelter@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-1",
+          email: "shelter@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(403);
       expect(JSON.parse(result.body).error).toBe("Forbidden: You can only check eligibility for your own donations");
@@ -785,25 +961,21 @@ describe("rewards-processor handler", () => {
       expectResponse({ Items: [pickup] }); // Query pickup
       expectResponse({ Items: [] }); // Query reward - no existing reward
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "checkRewardEligibility",
           arguments: {
             donationId: "donation-1",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["ADMIN"],
-              sub: "admin-1",
-              email: "admin@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "ADMIN",
+          sub: "admin-1",
+          email: "admin@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);

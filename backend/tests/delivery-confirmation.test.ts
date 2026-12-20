@@ -65,10 +65,20 @@ function expectResponse(response: any) {
 }
 
 function createTxError() {
-  const err = new Error("TransactionCanceledException");
+  const err = new Error("TransactionCanceledException") as Error & {
+    cancellationReasons?: Array<{ Code?: string }>;
+  };
   err.name = "TransactionCanceledException";
+  err.cancellationReasons = [{ Code: "ConditionalCheckFailed" }];
   return err;
 }
+
+const volunteerProfile = {
+  userId: "volunteer-1",
+  email: "volunteer@example.com",
+  role: "VOLUNTEER",
+  shelterId: "shelter-1",
+};
 
 // Helper to create a valid APIGatewayProxyEvent for testing
 function createTestEvent(body: object, claims: Record<string, string>) {
@@ -141,8 +151,10 @@ describe("delivery-confirmation handler", () => {
         reservedQuantity: 5,
       };
 
-      expectResponse({ Item: reservation }); // GetItemCommand
-      expectResponse({ Item: inventory }); // GetItemCommand
+      expectResponse({ Item: reservation }); // GetItemCommand reservation
+      expectResponse({ Item: volunteerProfile }); // GetItemCommand volunteer profile
+      expectResponse({ Item: inventory }); // GetItemCommand source inventory
+      expectResponse({}); // GetItemCommand destination inventory (none exists yet)
       expectResponse({}); // TransactWriteItemsCommand
 
       const event = createTestEvent(
@@ -212,7 +224,8 @@ describe("delivery-confirmation handler", () => {
         status: "REQUESTED", // Not confirmed
       };
 
-      expectResponse({ Item: reservation }); // GetItemCommand
+      expectResponse({ Item: reservation }); // GetItemCommand reservation
+      expectResponse({ Item: volunteerProfile }); // GetItemCommand volunteer profile
 
       const event = createTestEvent(
         {
@@ -259,11 +272,13 @@ describe("delivery-confirmation handler", () => {
 
       // First dispatch succeeds, second fails with TransactionCanceledException
       expectResponse({ Item: reservation }); // First GetItem reservation
-      expectResponse({ Item: inventory }); // First GetItem inventory
+      expectResponse({ Item: volunteerProfile }); // First GetItem volunteer profile
+      expectResponse({ Item: inventory }); // First GetItem source inventory
+      expectResponse({}); // First GetItem destination inventory (none exists yet)
       expectResponse({}); // First TransactWrite succeeds
-      expectResponse({ Item: reservation }); // Second GetItem reservation (stale read)
-      expectResponse({ Item: inventory }); // Second GetItem inventory (stale read)
-      expectResponse(createTxError()); // Second TransactWrite fails
+      expectResponse({ Item: reservation }); // Second GetItem reservation (stale read: still CONFIRMED)
+      expectResponse({ Item: volunteerProfile }); // Second GetItem volunteer profile
+      expectResponse(createTxError()); // Second TransactWrite fails (conditional check)
 
       const event1 = createTestEvent(
         {
@@ -329,15 +344,14 @@ describe("delivery-confirmation handler", () => {
 
       // First dispatch succeeds
       expectResponse({ Item: reservation }); // GetItem reservation
-      expectResponse({ Item: inventory }); // GetItem inventory
+      expectResponse({ Item: volunteerProfile }); // GetItem volunteer profile
+      expectResponse({ Item: inventory }); // GetItem source inventory
+      expectResponse({}); // GetItem destination inventory (none exists yet)
       expectResponse({}); // First TransactWrite succeeds
 
-      // Second dispatch fails - reservation status is now DISPATCHED, condition check fails
-      const txError = new Error("TransactionCanceledException");
-      txError.name = "TransactionCanceledException";
+      // Second dispatch is rejected at the status check (reservation already DISPATCHED)
       expectResponse({ Item: { ...reservation, status: "DISPATCHED" } }); // GetItem reservation (updated status)
-      expectResponse({ Item: inventory }); // GetItem inventory
-      expectResponse(txError); // TransactWrite fails due to condition check
+      expectResponse({ Item: volunteerProfile }); // GetItem volunteer profile
 
       const event = createTestEvent(
         {
@@ -361,7 +375,7 @@ describe("delivery-confirmation handler", () => {
 
       expect(result1.statusCode).toBe(200);
       expect(result2.statusCode).toBe(409);
-      expect(JSON.parse(result2.body).error).toContain("concurrent modification");
+      expect(JSON.parse(result2.body).error).toContain("must be confirmed before dispatch");
     });
 
     it("should reject dispatch when reservation is in REQUESTED status (not confirmed)", async () => {
@@ -375,7 +389,8 @@ describe("delivery-confirmation handler", () => {
         status: "REQUESTED", // Not confirmed yet
       };
 
-      expectResponse({ Item: reservation }); // GetItemCommand
+      expectResponse({ Item: reservation }); // GetItemCommand reservation
+      expectResponse({ Item: volunteerProfile }); // GetItemCommand volunteer profile
 
       const event = createTestEvent(
         {
@@ -411,7 +426,8 @@ describe("delivery-confirmation handler", () => {
         status: "DISPATCHED", // Already dispatched
       };
 
-      expectResponse({ Item: reservation }); // GetItemCommand
+      expectResponse({ Item: reservation }); // GetItemCommand reservation
+      expectResponse({ Item: volunteerProfile }); // GetItemCommand volunteer profile
 
       const event = createTestEvent(
         {
@@ -443,6 +459,7 @@ describe("delivery-confirmation handler", () => {
         id: "delivery-1",
         reservationId: "reservation-1",
         inventoryId: "inventory-1",
+        destinationInventoryId: "dest-inventory-1",
         fromShelterId: "shelter-1",
         fromShelterName: "Warm Hearts Shelter",
         toShelterId: "shelter-2",
@@ -742,6 +759,128 @@ describe("delivery-confirmation handler", () => {
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("must be verified before completion");
+    });
+
+    it("should return 409 if reservation is not DELIVERED", async () => {
+      const delivery = {
+        id: "delivery-1",
+        reservationId: "reservation-1",
+        inventoryId: "inventory-1",
+        fromShelterId: "shelter-1",
+        toShelterId: "shelter-2",
+        quantity: 5,
+        status: "VERIFIED",
+      };
+
+      const reservation = {
+        id: "reservation-1",
+        inventoryId: "inventory-1",
+        shelterId: "shelter-1",
+        requestedByShelterId: "shelter-2",
+        quantity: 5,
+        status: "DISPATCHED", // Not yet DELIVERED
+      };
+
+      expectResponse({ Item: delivery }); // GetItem delivery
+      expectResponse({ Item: reservation }); // GetItem reservation
+
+      const event = createTestEvent(
+        {
+          operation: "completeDelivery",
+          arguments: { deliveryId: "delivery-1" },
+        },
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
+
+      const result = await processEvent(event);
+
+      expect(result.statusCode).toBe(409);
+      expect(JSON.parse(result.body).error).toContain("must be delivered before completion");
+    });
+
+    it("should return 404 if associated reservation not found", async () => {
+      const delivery = {
+        id: "delivery-1",
+        reservationId: "reservation-1",
+        inventoryId: "inventory-1",
+        fromShelterId: "shelter-1",
+        toShelterId: "shelter-2",
+        quantity: 5,
+        status: "VERIFIED",
+      };
+
+      expectResponse({ Item: delivery }); // GetItem delivery
+      expectResponse({ Item: undefined }); // GetItem reservation
+
+      const event = createTestEvent(
+        {
+          operation: "completeDelivery",
+          arguments: { deliveryId: "delivery-1" },
+        },
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
+
+      const result = await processEvent(event);
+
+      expect(result.statusCode).toBe(404);
+      expect(JSON.parse(result.body).error).toBe("Associated reservation not found");
+    });
+
+    // NEW TEST: Two concurrent completions of the same delivery
+    it("should prevent concurrent double-completion of the same delivery", async () => {
+      const delivery = {
+        id: "delivery-1",
+        reservationId: "reservation-1",
+        inventoryId: "inventory-1",
+        fromShelterId: "shelter-1",
+        toShelterId: "shelter-2",
+        quantity: 5,
+        status: "VERIFIED",
+      };
+
+      const reservation = {
+        id: "reservation-1",
+        inventoryId: "inventory-1",
+        shelterId: "shelter-1",
+        requestedByShelterId: "shelter-2",
+        quantity: 5,
+        status: "DELIVERED",
+      };
+
+      // First completion succeeds
+      expectResponse({ Item: delivery }); // GetItem delivery
+      expectResponse({ Item: reservation }); // GetItem reservation
+      expectResponse({}); // TransactWrite succeeds
+
+      // Second completion: stale read sees VERIFIED/DELIVERED, but condition on delivery fails
+      expectResponse({ Item: delivery }); // GetItem delivery (stale)
+      expectResponse({ Item: reservation }); // GetItem reservation (stale)
+      expectResponse(createTxError()); // TransactWrite fails
+
+      const event1 = createTestEvent(
+        { operation: "completeDelivery", arguments: { deliveryId: "delivery-1" } },
+        { "cognito:groups": "SHELTER", sub: "shelter-2", email: "shelter2@example.com" }
+      );
+
+      const event2 = createTestEvent(
+        { operation: "completeDelivery", arguments: { deliveryId: "delivery-1" } },
+        { "cognito:groups": "SHELTER", sub: "shelter-2", email: "shelter2@example.com" }
+      );
+
+      const result1 = await processEvent(event1);
+      const result2 = await processEvent(event2);
+
+      expect(result1.statusCode).toBe(200);
+      expect(result2.statusCode).toBe(409);
+      expect(JSON.parse(result2.body).error).toContain("concurrent modification");
     });
   });
 });

@@ -1,4 +1,4 @@
-import type { APIGatewayProxyHandler } from "aws-lambda";
+import type { APIGatewayProxyHandler, APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import {
   DynamoDBClient,
   TransactWriteItemsCommand,
@@ -116,7 +116,14 @@ async function handleAwardRewardPoints(
     return authCheck.error as { statusCode: number; body: string };
   }
 
-  if (!donorId || !donationId || !points || points <= 0 || !reason) {
+  if (
+    !donorId ||
+    !donationId ||
+    typeof points !== "number" ||
+    !Number.isInteger(points) ||
+    points <= 0 ||
+    !reason
+  ) {
     return { statusCode: 400, body: JSON.stringify({ error: "Missing or invalid required fields" }) };
   }
 
@@ -162,14 +169,32 @@ async function handleAwardRewardPoints(
     };
   }
 
-  // Check if reward already awarded for this donation
-  const rewards = await queryByIndex(REWARD_TABLE, "byDonation", "donationId = :donationId", { ":donationId": donationId });
+  // Check if reward already awarded for this donation.
+  // Deterministic ID (reward#<donationId>) makes this check idempotency-safe:
+  // concurrent requests converge on the same ID, and a strongly consistent
+  // GetItem detects a record created by another in-flight request.
+  const rewardId = `reward#${donationId}`;
+  const getExistingRewardResult = await ddb.send(
+    new GetItemCommand({
+      TableName: REWARD_TABLE,
+      Key: marshall({ id: rewardId }),
+      ConsistentRead: true,
+    })
+  );
 
-  if (rewards.length > 0) {
-    const existingReward = rewards[0] as RewardItem;
+  if (getExistingRewardResult.Item) {
+    const existingReward = unmarshall(getExistingRewardResult.Item) as RewardItem;
     if (existingReward.status === "AWARDED") {
-      return { statusCode: 409, body: JSON.stringify({ error: "Reward already awarded for this donation" }) };
+      return {
+        statusCode: 409,
+        body: JSON.stringify({ error: "Reward already awarded for this donation" }),
+      };
     }
+    // Record exists but not AWARDED (PENDING/REVOKED) — do not create a duplicate.
+    return {
+      statusCode: 409,
+      body: JSON.stringify({ error: "Reward already exists for this donation" }),
+    };
   }
 
   // Get donor profile
@@ -185,8 +210,6 @@ async function handleAwardRewardPoints(
   }
 
   const profile = unmarshall(getProfileResult.Item) as UserProfileItem;
-
-  const rewardId = randomUUID();
   const now = new Date().toISOString();
 
   const rewardItem = {
@@ -195,7 +218,7 @@ async function handleAwardRewardPoints(
     donationId,
     points,
     reason,
-    awardedBy: authUser.userId, // Track which admin awarded this
+    awardedBy: authUser.userId,
     awardedAt: now,
     status: "AWARDED",
     createdAt: now,
@@ -205,8 +228,8 @@ async function handleAwardRewardPoints(
   const previousProfileState = { ...profile };
   const updatedProfile = {
     ...profile,
-    rewardPoints: profile.rewardPoints + points,
-    totalDonations: profile.totalDonations + 1,
+    rewardPoints: (profile.rewardPoints || 0) + points,
+    totalDonations: (profile.totalDonations || 0) + 1,
     updatedAt: now,
   };
 
@@ -216,7 +239,9 @@ async function handleAwardRewardPoints(
   await ddb.send(
     new TransactWriteItemsCommand({
       TransactItems: [
-        // Create reward record
+        // Create reward record with deterministic ID.
+        // attribute_not_exists(id) serializes concurrent creation: only one
+        // transaction succeeds, the rest get TransactionCanceledException.
         {
           Put: {
             TableName: REWARD_TABLE,
@@ -224,15 +249,19 @@ async function handleAwardRewardPoints(
             ConditionExpression: "attribute_not_exists(id)",
           },
         },
-        // Update donor profile reward points
+        // Update donor profile reward points atomically (relative update).
+        // if_not_exists(...) defaults missing attributes to 0, preventing NaN.
+        // Relative math on the stored value prevents lost updates under concurrency.
         {
           Update: {
             TableName: USER_PROFILE_TABLE,
             Key: marshall({ userId: donorId }),
-            UpdateExpression: "SET rewardPoints = :points, totalDonations = :donations, updatedAt = :now",
+            UpdateExpression:
+              "SET rewardPoints = if_not_exists(rewardPoints, :zero) + :points, totalDonations = if_not_exists(totalDonations, :zero) + :one, updatedAt = :now",
             ExpressionAttributeValues: marshall({
-              ":points": profile.rewardPoints + points,
-              ":donations": profile.totalDonations + 1,
+              ":points": points,
+              ":one": 1,
+              ":zero": 0,
               ":now": now,
             }),
           },
@@ -352,14 +381,18 @@ async function handleCheckRewardEligibility(
   };
 }
 
-export const handler: APIGatewayProxyHandler = async (event) => {
+/**
+ * Core request-processing logic, extracted for testability.
+ * Takes only the API Gateway event and returns a guaranteed APIGatewayProxyResult.
+ */
+export async function processEvent(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> {
   console.log("rewards-processor invoked", JSON.stringify(event, null, 2));
 
   try {
     // Extract authentication context
     const authContext = extractAuthContext(event);
     if (!authContext.user) {
-      return authContext.error as { statusCode: number; body: string };
+      return authContext.error as APIGatewayProxyResult;
     }
 
     const body = JSON.parse(event.body || "{}") as Record<string, unknown>;
@@ -381,11 +414,34 @@ export const handler: APIGatewayProxyHandler = async (event) => {
     console.error("Error in rewards-processor:", error);
 
     if (error instanceof Error && error.name === "TransactionCanceledException") {
+      // Inspect cancellation reasons to distinguish a duplicate reward
+      // (deterministic ID Put failed with ConditionalCheckFailed) from an
+      // unrelated transaction conflict (throttling, validation, etc.).
+      // The reward Put is the only conditional item in the transaction
+      // (attribute_not_exists(id)), so any ConditionalCheckFailed reason
+      // means the reward already exists — an idempotent duplicate.
+      const txErr = error as Error & {
+        cancellationReasons?: Array<{ Code?: string; Item?: Record<string, unknown> }>;
+      };
+      const reasons = txErr.cancellationReasons;
+      const isDuplicateReward =
+        Array.isArray(reasons) &&
+        reasons.some((reason) => reason.Code === "ConditionalCheckFailed");
+
+      if (isDuplicateReward) {
+        return {
+          statusCode: 409,
+          body: JSON.stringify({
+            error: "Reward already awarded for this donation",
+          }),
+        };
+      }
+
+      // Cancellation reasons unavailable or ambiguous: do not falsely
+      // report a duplicate. Return an appropriate server error.
       return {
-        statusCode: 409,
-        body: JSON.stringify({
-          error: "Operation failed due to concurrent modification. Please try again.",
-        }),
+        statusCode: 500,
+        body: JSON.stringify({ error: "Transaction cancelled. Please retry." }),
       };
     }
 
@@ -394,4 +450,12 @@ export const handler: APIGatewayProxyHandler = async (event) => {
       body: JSON.stringify({ error: "Internal server error" }),
     };
   }
+}
+
+/**
+ * AWS Lambda entry point - compatible with Amplify/AWS Lambda runtime.
+ * Delegates to processEvent for the actual logic.
+ */
+export const handler: APIGatewayProxyHandler = async (event, _context, _callback) => {
+  return await processEvent(event);
 };

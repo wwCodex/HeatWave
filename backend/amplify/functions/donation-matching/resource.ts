@@ -8,6 +8,7 @@ export const donationMatching = defineFunction({
   memoryMB: 256,
   environment: {
     TABLE_NAME: "${Donation.tableName}",
+    USER_PROFILE_TABLE_NAME: "${UserProfile.tableName}",
     PICKUP_TABLE_NAME: "${Pickup.tableName}",
     INVENTORY_TABLE_NAME: "${Inventory.tableName}",
     AUDIT_TABLE_NAME: "${AuditEvent.tableName}",

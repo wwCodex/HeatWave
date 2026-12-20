@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import type { APIGatewayProxyEvent } from "aws-lambda";
 
 // Define mocks using vi.hoisted so they're available before imports
 const { mockDdbSend } = vi.hoisted(() => ({
@@ -21,8 +22,8 @@ vi.mock("crypto", () => ({
   randomUUID: vi.fn(() => "test-uuid-456"),
 }));
 
-// Import handler AFTER mocks are set up
-import { handler } from "../amplify/functions/inventory-reservation/handler";
+// Import processEvent AFTER mocks are set up
+import { processEvent } from "../amplify/functions/inventory-reservation/handler";
 
 // Per-test mock responses storage - use a single queue
 let mockResponses: Array<{ response: any }> = [];
@@ -60,6 +61,56 @@ function expectResponse(response: any) {
   mockResponses.push({ response });
 }
 
+// Helper to create a valid APIGatewayProxyEvent for testing
+function createTestEvent(body: object, claims: Record<string, string>): APIGatewayProxyEvent {
+  return {
+    body: JSON.stringify(body),
+    headers: {},
+    multiValueHeaders: {},
+    httpMethod: "POST",
+    isBase64Encoded: false,
+    path: "/inventory-reservation",
+    pathParameters: null,
+    queryStringParameters: null,
+    multiValueQueryStringParameters: null,
+    stageVariables: null,
+    requestContext: {
+      authorizer: {
+        claims,
+      },
+      accountId: "123456789012",
+      apiId: "api-id",
+      httpMethod: "POST",
+      identity: {
+        accessKey: null,
+        accountId: null,
+        apiKey: null,
+        apiKeyId: null,
+        caller: null,
+        clientCert: null,
+        cognitoAuthenticationProvider: null,
+        cognitoAuthenticationType: null,
+        cognitoIdentityId: null,
+        cognitoIdentityPoolId: null,
+        principalOrgId: null,
+        sourceIp: "127.0.0.1",
+        user: null,
+        userAgent: "test-agent",
+        userArn: null,
+      },
+      path: "/inventory-reservation",
+      protocol: "HTTP/1.1",
+      requestId: "test-request-id",
+      requestTime: "19/Dec/2026:00:00:00 +0000",
+      requestTimeEpoch: 1703030400000,
+      resourceId: "resource-id",
+      resourcePath: "/inventory-reservation",
+      stage: "test",
+    },
+    resource: "/inventory-reservation",
+  };
+}
+
 describe("inventory-reservation handler", () => {
   describe("reserveInventory", () => {
     it("should successfully reserve available inventory", async () => {
@@ -77,8 +128,8 @@ describe("inventory-reservation handler", () => {
       expectResponse({ Item: inventory }); // GetItemCommand
       expectResponse({}); // TransactWriteItemsCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "inventory-1",
@@ -87,19 +138,15 @@ describe("inventory-reservation handler", () => {
             quantity: 5,
             notes: "Urgent need for winter",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -115,8 +162,8 @@ describe("inventory-reservation handler", () => {
     it("should return 404 if inventory not found", async () => {
       expectResponse({ Item: undefined }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "nonexistent",
@@ -124,19 +171,15 @@ describe("inventory-reservation handler", () => {
             requestedByShelterName: "Hope Shelter",
             quantity: 5,
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(404);
       expect(JSON.parse(result.body).error).toBe("Inventory item not found");
@@ -156,8 +199,8 @@ describe("inventory-reservation handler", () => {
       expectResponse({ Item: inventory }); // GetItemCommand
       // TransactWrite should NOT be called due to early return
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "inventory-1",
@@ -165,53 +208,45 @@ describe("inventory-reservation handler", () => {
             requestedByShelterName: "Hope Shelter",
             quantity: 5, // More than available (3)
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("Insufficient available quantity");
     });
 
     it("should return 400 for missing or invalid fields", async () => {
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "inventory-1",
             // missing requestedByShelterId, requestedByShelterName, quantity
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(400);
       expect(JSON.parse(result.body).error).toBe("Missing or invalid required fields");
     });
 
     it("should return 400 for zero or negative quantity", async () => {
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "inventory-1",
@@ -219,19 +254,15 @@ describe("inventory-reservation handler", () => {
             requestedByShelterName: "Hope Shelter",
             quantity: 0,
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(400);
       expect(JSON.parse(result.body).error).toBe("Missing or invalid required fields");
@@ -254,8 +285,8 @@ describe("inventory-reservation handler", () => {
       expectResponse({ Item: inventory }); // GetItemCommand
       expectResponse(txError); // TransactWriteItemsCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "inventory-1",
@@ -263,19 +294,15 @@ describe("inventory-reservation handler", () => {
             requestedByShelterName: "Hope Shelter",
             quantity: 5,
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("Another reservation may have been processed");
@@ -305,8 +332,8 @@ describe("inventory-reservation handler", () => {
       expectResponse({ Item: { ...inventory, availableQuantity: 5, reservedQuantity: 7 } }); // GetItemCommand
       expectResponse(txError); // TransactWriteItemsCommand
 
-      const event1 = {
-        body: JSON.stringify({
+      const event1 = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "inventory-1",
@@ -314,20 +341,16 @@ describe("inventory-reservation handler", () => {
             requestedByShelterName: "Hope Shelter",
             quantity: 5,
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const event2 = {
-        body: JSON.stringify({
+      const event2 = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "inventory-1",
@@ -335,20 +358,16 @@ describe("inventory-reservation handler", () => {
             requestedByShelterName: "Care Shelter",
             quantity: 3,
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-3",
-              email: "shelter3@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-3",
+          email: "shelter3@example.com",
+        }
+      );
 
-      const result1 = await handler(event1 as any);
-      const result2 = await handler(event2 as any);
+      const result1 = await processEvent(event1);
+      const result2 = await processEvent(event2);
 
       expect(result1.statusCode).toBe(200);
       expect(result2.statusCode).toBe(409);
@@ -370,8 +389,8 @@ describe("inventory-reservation handler", () => {
       expectResponse({ Item: inventory }); // GetItemCommand
       // TransactWrite should NOT be called due to early return
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: {
             inventoryId: "inventory-1",
@@ -379,19 +398,15 @@ describe("inventory-reservation handler", () => {
             requestedByShelterName: "Hope Shelter",
             quantity: 10, // More than total available
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       const body = JSON.parse(result.body);
@@ -424,40 +439,32 @@ describe("inventory-reservation handler", () => {
       expectResponse({ Item: { ...inventory, availableQuantity: 2, reservedQuantity: 3 } }); // GetItemCommand
       expectResponse(txError); // TransactWriteItemsCommand
 
-      const event1 = {
-        body: JSON.stringify({
+      const event1 = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: { inventoryId: "inventory-1", requestedByShelterId: "shelter-2", requestedByShelterName: "Hope Shelter", quantity: 3 },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-2",
-              email: "shelter2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-2",
+          email: "shelter2@example.com",
+        }
+      );
 
-      const event2 = {
-        body: JSON.stringify({
+      const event2 = createTestEvent(
+        {
           operation: "reserveInventory",
           arguments: { inventoryId: "inventory-1", requestedByShelterId: "shelter-3", requestedByShelterName: "Care Shelter", quantity: 3 },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["SHELTER"],
-              sub: "shelter-3",
-              email: "shelter3@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "SHELTER",
+          sub: "shelter-3",
+          email: "shelter3@example.com",
+        }
+      );
 
-      const result1 = await handler(event1 as any);
-      const result2 = await handler(event2 as any);
+      const result1 = await processEvent(event1);
+      const result2 = await processEvent(event2);
 
       expect(result1.statusCode).toBe(200);
       expect(JSON.parse(result1.body).inventory.availableQuantity).toBe(2);

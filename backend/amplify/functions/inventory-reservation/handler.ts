@@ -1,4 +1,4 @@
-import type { APIGatewayProxyHandler } from "aws-lambda";
+import type { APIGatewayProxyHandler, APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import {
   DynamoDBClient,
   TransactWriteItemsCommand,
@@ -10,6 +10,7 @@ import {
   extractAuthContext,
   requireShelterIdentity,
   AuthenticatedUser,
+  type AuthContext,
 } from "../shared/auth";
 
 const ddb = new DynamoDBClient({ region: process.env.AWS_REGION });
@@ -26,6 +27,16 @@ interface ReserveInventoryArgs {
   notes?: string;
 }
 
+interface ConfirmReservationArgs {
+  reservationId: string;
+  shelterId: string;
+}
+
+interface RejectReservationArgs {
+  reservationId: string;
+  shelterId: string;
+}
+
 interface InventoryItem {
   id: string;
   shelterId: string;
@@ -35,6 +46,28 @@ interface InventoryItem {
   category: string;
   condition: string;
   shelterName?: string;
+  [key: string]: unknown;
+}
+
+interface ReservationItem {
+  id: string;
+  inventoryId: string;
+  shelterId: string;
+  requestedByShelterId: string;
+  requestedByShelterName: string;
+  quantity: number;
+  status: string;
+  requestedAt?: string;
+  confirmedAt?: string;
+  dispatchedAt?: string;
+  deliveredAt?: string;
+  completedAt?: string;
+  deliveryId?: string;
+  otpCode?: string;
+  otpExpiresAt?: string;
+  notes?: string;
+  createdAt?: string;
+  updatedAt?: string;
   [key: string]: unknown;
 }
 
@@ -137,17 +170,22 @@ async function handleReserveInventory(
   await ddb.send(
     new TransactWriteItemsCommand({
       TransactItems: [
-        // Update inventory available/reserved quantities (conditional on sufficient stock)
+        // Update inventory available/reserved quantities atomically (relative increments).
+        // Using reservedQuantity = reservedQuantity + :qty and
+        // availableQuantity = availableQuantity - :qty applies the math to the current stored
+        // value at execution time, not to a value read earlier. This eliminates lost-update races
+        // between concurrent reservations: two reservations can both pass the condition and each
+        // will correctly decrement the running availableQuantity. The condition
+        // availableQuantity >= :requestedQty prevents overselling.
         {
           Update: {
             TableName: INVENTORY_TABLE,
             Key: marshall({ id: inventoryId }),
             UpdateExpression:
-              "SET availableQuantity = :avail, reservedQuantity = :reserved, updatedAt = :now",
+              "SET reservedQuantity = reservedQuantity + :qty, availableQuantity = availableQuantity - :qty, updatedAt = :now",
             ConditionExpression: "availableQuantity >= :requestedQty",
             ExpressionAttributeValues: marshall({
-              ":avail": inventory.availableQuantity - quantity,
-              ":reserved": inventory.reservedQuantity + quantity,
+              ":qty": quantity,
               ":now": now,
               ":requestedQty": quantity,
             }),
@@ -196,14 +234,226 @@ async function handleReserveInventory(
   };
 }
 
-export const handler: APIGatewayProxyHandler = async (event) => {
+async function handleConfirmReservation(
+  args: ConfirmReservationArgs,
+  authUser: AuthenticatedUser
+) {
+  const { reservationId, shelterId } = args;
+
+  if (!reservationId || !shelterId) {
+    return { statusCode: 400, body: JSON.stringify({ error: "Missing required fields" }) };
+  }
+
+  // Authorization: source shelter (inventory owner) or ADMIN
+  const authContext: AuthContext = { user: authUser, error: undefined };
+  const authCheck = requireShelterIdentity(authContext, shelterId);
+  if (!authCheck.success) {
+    return authCheck.error as { statusCode: number; body: string };
+  }
+
+  const getReservationResult = await ddb.send(
+    new GetItemCommand({
+      TableName: RESERVATION_TABLE,
+      Key: marshall({ id: reservationId }),
+    })
+  );
+
+  if (!getReservationResult.Item) {
+    return { statusCode: 404, body: JSON.stringify({ error: "Reservation not found" }) };
+  }
+
+  const reservation = unmarshall(getReservationResult.Item) as ReservationItem;
+
+  // Preserve distinction: only the source/inventory-owning shelter may confirm
+  if (reservation.shelterId !== shelterId) {
+    return {
+      statusCode: 403,
+      body: JSON.stringify({ error: "Forbidden: Only the source shelter can confirm this reservation" }),
+    };
+  }
+
+  if (reservation.status !== "REQUESTED") {
+    return {
+      statusCode: 409,
+      body: JSON.stringify({
+        error: `Reservation cannot be confirmed. Current status: ${reservation.status}`,
+      }),
+    };
+  }
+
+  const now = new Date().toISOString();
+
+  const previousReservationState = { ...reservation };
+  const updatedReservation = {
+    ...reservation,
+    status: "CONFIRMED",
+    confirmedAt: now,
+    updatedAt: now,
+  };
+
+  await ddb.send(
+    new TransactWriteItemsCommand({
+      TransactItems: [
+        {
+          Update: {
+            TableName: RESERVATION_TABLE,
+            Key: marshall({ id: reservationId }),
+            UpdateExpression: "SET #status = :status, confirmedAt = :now, updatedAt = :now",
+            ConditionExpression: "#status = :requested",
+            ExpressionAttributeNames: {
+              "#status": "status",
+            },
+            ExpressionAttributeValues: marshall({
+              ":status": "CONFIRMED",
+              ":now": now,
+              ":requested": "REQUESTED",
+            }),
+          },
+        },
+        // Audit event for reservation confirmed
+        createAuditEvent(
+          "RESERVATION_CONFIRMED",
+          reservationId,
+          "INVENTORY_RESERVATION",
+          authUser.userId,
+          "SHELTER",
+          previousReservationState,
+          updatedReservation,
+          { inventoryId: reservation.inventoryId, quantity: reservation.quantity }
+        ),
+      ],
+    })
+  );
+
+  return {
+    statusCode: 200,
+    body: JSON.stringify(updatedReservation),
+  };
+}
+
+async function handleRejectReservation(
+  args: RejectReservationArgs,
+  authUser: AuthenticatedUser
+) {
+  const { reservationId, shelterId } = args;
+
+  if (!reservationId || !shelterId) {
+    return { statusCode: 400, body: JSON.stringify({ error: "Missing required fields" }) };
+  }
+
+  const authContext: AuthContext = { user: authUser, error: undefined };
+  const authCheck = requireShelterIdentity(authContext, shelterId);
+  if (!authCheck.success) {
+    return authCheck.error as { statusCode: number; body: string };
+  }
+
+  const getReservationResult = await ddb.send(
+    new GetItemCommand({
+      TableName: RESERVATION_TABLE,
+      Key: marshall({ id: reservationId }),
+    })
+  );
+
+  if (!getReservationResult.Item) {
+    return { statusCode: 404, body: JSON.stringify({ error: "Reservation not found" }) };
+  }
+
+  const reservation = unmarshall(getReservationResult.Item) as ReservationItem;
+
+  if (reservation.shelterId !== shelterId) {
+    return {
+      statusCode: 403,
+      body: JSON.stringify({ error: "Forbidden: Only the source shelter can reject this reservation" }),
+    };
+  }
+
+  if (reservation.status !== "REQUESTED") {
+    return {
+      statusCode: 409,
+      body: JSON.stringify({
+        error: `Reservation cannot be rejected. Current status: ${reservation.status}`,
+      }),
+    };
+  }
+
+  const now = new Date().toISOString();
+
+  const previousReservationState = { ...reservation };
+  const updatedReservation = {
+    ...reservation,
+    status: "REJECTED",
+    updatedAt: now,
+  };
+
+  await ddb.send(
+    new TransactWriteItemsCommand({
+      TransactItems: [
+        {
+          Update: {
+            TableName: RESERVATION_TABLE,
+            Key: marshall({ id: reservationId }),
+            UpdateExpression: "SET #status = :status, updatedAt = :now",
+            ConditionExpression: "#status = :requested",
+            ExpressionAttributeNames: {
+              "#status": "status",
+            },
+            ExpressionAttributeValues: marshall({
+              ":status": "REJECTED",
+              ":now": now,
+              ":requested": "REQUESTED",
+            }),
+          },
+        },
+        // Release reserved stock atomically: decrease reservedQuantity and restore
+        // availableQuantity. Condition reservedQuantity >= :reservedQty guards against
+        // releasing more than was reserved and against duplicate/replay releases.
+        {
+          Update: {
+            TableName: INVENTORY_TABLE,
+            Key: marshall({ id: reservation.inventoryId }),
+            UpdateExpression:
+              "SET reservedQuantity = reservedQuantity - :qty, availableQuantity = availableQuantity + :qty, updatedAt = :now",
+            ConditionExpression: "reservedQuantity >= :reservedQty",
+            ExpressionAttributeValues: marshall({
+              ":qty": reservation.quantity,
+              ":reservedQty": reservation.quantity,
+              ":now": now,
+            }),
+          },
+        },
+        // Audit event for reservation rejected
+        createAuditEvent(
+          "RESERVATION_REJECTED",
+          reservationId,
+          "INVENTORY_RESERVATION",
+          authUser.userId,
+          "SHELTER",
+          previousReservationState,
+          updatedReservation,
+          { inventoryId: reservation.inventoryId, quantity: reservation.quantity }
+        ),
+      ],
+    })
+  );
+
+  return {
+    statusCode: 200,
+    body: JSON.stringify(updatedReservation),
+  };
+}
+
+/**
+ * Core request-processing logic, extracted for testability.
+ * Takes only the API Gateway event and returns a guaranteed APIGatewayProxyResult.
+ */
+export async function processEvent(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> {
   console.log("inventory-reservation invoked", JSON.stringify(event, null, 2));
 
   try {
     // Extract authentication context
     const authContext = extractAuthContext(event);
     if (!authContext.user) {
-      return authContext.error as { statusCode: number; body: string };
+      return authContext.error as APIGatewayProxyResult;
     }
 
     const body = JSON.parse(event.body || "{}") as Record<string, unknown>;
@@ -213,6 +463,10 @@ export const handler: APIGatewayProxyHandler = async (event) => {
     switch (operation) {
       case "reserveInventory":
         return await handleReserveInventory(arguments_ as unknown as ReserveInventoryArgs, authContext.user);
+      case "confirmReservation":
+        return await handleConfirmReservation(arguments_ as unknown as ConfirmReservationArgs, authContext.user);
+      case "rejectReservation":
+        return await handleRejectReservation(arguments_ as unknown as RejectReservationArgs, authContext.user);
       default:
         return {
           statusCode: 400,
@@ -236,4 +490,12 @@ export const handler: APIGatewayProxyHandler = async (event) => {
       body: JSON.stringify({ error: "Internal server error" }),
     };
   }
+}
+
+/**
+ * AWS Lambda entry point - compatible with Amplify/AWS Lambda runtime.
+ * Delegates to processEvent for the actual logic.
+ */
+export const handler: APIGatewayProxyHandler = async (event, _context, _callback) => {
+  return await processEvent(event);
 };
