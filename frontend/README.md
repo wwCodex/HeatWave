@@ -1,20 +1,57 @@
-<div align="center">
-<img width="1200" height="475" alt="GHBanner" src="https://ai.google.dev/static/site-assets/images/share-ais-513315318.png" />
-</div>
+# HeatWave Frontend
 
-# Run and deploy your AI Studio app
+The React + TypeScript frontend for **HeatWave**, a winter relief coordination platform connecting donors, volunteers, and shelters.
 
-This contains everything you need to run your app locally.
+## Tech Stack
 
-View your app in AI Studio: https://ai.studio/apps/550d9a14-7adc-45a7-a80c-0ba45218c023
+- React
+- TypeScript
+- Vite
+- CSS
+- AWS Amplify integration
 
-## Run Locally
+## Getting Started
 
-**Prerequisites:**  Node.js
+### Prerequisites
 
+- Node.js
+- npm
 
-1. Install dependencies:
-   `npm install`
-2. Set the `GEMINI_API_KEY` in [.env.local](.env.local) to your Gemini API key
-3. Run the app:
-   `npm run dev`
+### Installation
+
+```bash
+npm install
+```
+
+### Environment Configuration
+
+Create a `.env` file in this directory:
+
+```env
+VITE_HEATWAVE_API_BASE_URL=
+```
+
+Set the variable to the deployed HeatWave API Gateway endpoint when available.
+
+Do not commit private credentials or secret environment variables.
+
+### Development
+
+```bash
+npm run dev
+```
+
+### Validation
+
+```bash
+npm run lint
+npm run build
+```
+
+## Backend Integration
+
+The frontend communicates with the HeatWave AWS backend through authenticated API services.
+
+Refer to [`BACKEND_INTEGRATION_MAP.md`](./BACKEND_INTEGRATION_MAP.md) for API mappings, supported operations, and known limitations.
+
+For the complete project architecture and setup instructions, see the [root README](../README.md).
