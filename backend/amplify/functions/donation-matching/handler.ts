@@ -1,4 +1,4 @@
-import type { APIGatewayProxyHandler } from "aws-lambda";
+import type { APIGatewayProxyHandler, APIGatewayProxyEvent, APIGatewayProxyResult } from "aws-lambda";
 import {
   DynamoDBClient,
   TransactWriteItemsCommand,
@@ -474,14 +474,18 @@ async function handleSubmitCollection(
   };
 }
 
-export const handler: APIGatewayProxyHandler = async (event) => {
+/**
+ * Core request-processing logic, extracted for testability.
+ * Takes only the API Gateway event and returns a guaranteed APIGatewayProxyResult.
+ */
+export async function processEvent(event: APIGatewayProxyEvent): Promise<APIGatewayProxyResult> {
   console.log("donation-matching invoked", JSON.stringify(event, null, 2));
 
   try {
     // Extract authentication context
     const authContext = extractAuthContext(event);
     if (!authContext.user) {
-      return authContext.error as { statusCode: number; body: string };
+      return authContext.error as APIGatewayProxyResult;
     }
 
     const body = JSON.parse(event.body || "{}") as Record<string, unknown>;
@@ -516,4 +520,12 @@ export const handler: APIGatewayProxyHandler = async (event) => {
       body: JSON.stringify({ error: "Internal server error" }),
     };
   }
+}
+
+/**
+ * AWS Lambda entry point - compatible with Amplify/AWS Lambda runtime.
+ * Delegates to processEvent for the actual logic.
+ */
+export const handler: APIGatewayProxyHandler = async (event, _context, _callback) => {
+  return await processEvent(event);
 };

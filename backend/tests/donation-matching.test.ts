@@ -1,4 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import type { APIGatewayProxyEvent } from "aws-lambda";
 
 // Define mocks using vi.hoisted so they're available before imports
 const { mockDdbSend } = vi.hoisted(() => ({
@@ -23,8 +24,8 @@ vi.mock("crypto", () => ({
   randomInt: vi.fn(() => 123456),
 }));
 
-// Import handler AFTER mocks are set up
-import { handler } from "../amplify/functions/donation-matching/handler";
+// Import processEvent AFTER mocks are set up
+import { processEvent } from "../amplify/functions/donation-matching/handler";
 
 // Per-test mock responses storage - use a single queue
 let mockResponses: Array<{ response: any }> = [];
@@ -69,6 +70,56 @@ function createTxError() {
   return err;
 }
 
+// Helper to create a valid APIGatewayProxyEvent for testing
+function createTestEvent(body: object, claims: Record<string, string>): APIGatewayProxyEvent {
+  return {
+    body: JSON.stringify(body),
+    headers: {},
+    multiValueHeaders: {},
+    httpMethod: "POST",
+    isBase64Encoded: false,
+    path: "/donation-matching",
+    pathParameters: null,
+    queryStringParameters: null,
+    multiValueQueryStringParameters: null,
+    stageVariables: null,
+    requestContext: {
+      authorizer: {
+        claims,
+      },
+      accountId: "123456789012",
+      apiId: "api-id",
+      httpMethod: "POST",
+      identity: {
+        accessKey: null,
+        accountId: null,
+        apiKey: null,
+        apiKeyId: null,
+        caller: null,
+        clientCert: null,
+        cognitoAuthenticationProvider: null,
+        cognitoAuthenticationType: null,
+        cognitoIdentityId: null,
+        cognitoIdentityPoolId: null,
+        principalOrgId: null,
+        sourceIp: "127.0.0.1",
+        user: null,
+        userAgent: "test-agent",
+        userArn: null,
+      },
+      path: "/donation-matching",
+      protocol: "HTTP/1.1",
+      requestId: "test-request-id",
+      requestTime: "19/Dec/2026:00:00:00 +0000",
+      requestTimeEpoch: 1703030400000,
+      resourceId: "resource-id",
+      resourcePath: "/donation-matching",
+      stage: "test",
+    },
+    resource: "/donation-matching",
+  };
+}
+
 describe("donation-matching handler", () => {
   describe("claimPickup", () => {
     it("should successfully claim an available donation", async () => {
@@ -85,8 +136,8 @@ describe("donation-matching handler", () => {
       expectResponse({ Item: donation }); // GetItemCommand
       expectResponse({}); // TransactWriteItemsCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "claimPickup",
           arguments: {
             donationId: "donation-1",
@@ -94,19 +145,15 @@ describe("donation-matching handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -121,8 +168,8 @@ describe("donation-matching handler", () => {
     it("should return 404 if donation not found", async () => {
       expectResponse({ Item: undefined }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "claimPickup",
           arguments: {
             donationId: "nonexistent",
@@ -130,19 +177,15 @@ describe("donation-matching handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(404);
       expect(JSON.parse(result.body).error).toBe("Donation not found");
@@ -161,8 +204,8 @@ describe("donation-matching handler", () => {
 
       expectResponse({ Item: donation }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "claimPickup",
           arguments: {
             donationId: "donation-1",
@@ -170,19 +213,15 @@ describe("donation-matching handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       // Handler checks status first, so error mentions current status
@@ -201,8 +240,8 @@ describe("donation-matching handler", () => {
 
       expectResponse({ Item: donation }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "claimPickup",
           arguments: {
             donationId: "donation-1",
@@ -210,45 +249,37 @@ describe("donation-matching handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("cannot be claimed");
     });
 
     it("should return 400 for missing required fields", async () => {
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "claimPickup",
           arguments: {
             donationId: "donation-1",
             // missing volunteerId, volunteerName, volunteerPhone
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(400);
       expect(JSON.parse(result.body).error).toBe("Missing required fields");
@@ -267,8 +298,8 @@ describe("donation-matching handler", () => {
       expectResponse({ Item: donation }); // GetItemCommand
       expectResponse(createTxError()); // TransactWriteItemsCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "claimPickup",
           arguments: {
             donationId: "donation-1",
@@ -276,19 +307,15 @@ describe("donation-matching handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       // Handler returns generic concurrent modification error
@@ -314,8 +341,8 @@ describe("donation-matching handler", () => {
       expectResponse({ Item: donation }); // GetItemCommand
       expectResponse(createTxError()); // TransactWriteItemsCommand
 
-      const event1 = {
-        body: JSON.stringify({
+      const event1 = createTestEvent(
+        {
           operation: "claimPickup",
           arguments: {
             donationId: "donation-1",
@@ -323,20 +350,16 @@ describe("donation-matching handler", () => {
             volunteerName: "Jane Volunteer",
             volunteerPhone: "555-1234",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const event2 = {
-        body: JSON.stringify({
+      const event2 = createTestEvent(
+        {
           operation: "claimPickup",
           arguments: {
             donationId: "donation-1",
@@ -344,20 +367,16 @@ describe("donation-matching handler", () => {
             volunteerName: "Bob Volunteer",
             volunteerPhone: "555-5678",
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-2",
-              email: "volunteer2@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-2",
+          email: "volunteer2@example.com",
+        }
+      );
 
-      const result1 = await handler(event1 as any);
-      const result2 = await handler(event2 as any);
+      const result1 = await processEvent(event1);
+      const result2 = await processEvent(event2);
 
       // First should succeed
       expect(result1.statusCode).toBe(200);
@@ -394,8 +413,8 @@ describe("donation-matching handler", () => {
       expectResponse({ Item: donation }); // GetItemCommand donation
       expectResponse({}); // TransactWriteItemsCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "submitPickupCollection",
           arguments: {
             pickupId: "pickup-1",
@@ -406,19 +425,15 @@ describe("donation-matching handler", () => {
             inspectionNotes: "Good condition overall",
             inspectionPhotos: ["pickups/pickup-1/photo1.jpg"],
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
@@ -430,8 +445,8 @@ describe("donation-matching handler", () => {
     it("should return 404 if pickup not found", async () => {
       expectResponse({ Item: undefined }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "submitPickupCollection",
           arguments: {
             pickupId: "nonexistent",
@@ -442,19 +457,15 @@ describe("donation-matching handler", () => {
             inspectionNotes: "",
             inspectionPhotos: [],
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(404);
       expect(JSON.parse(result.body).error).toBe("Pickup not found");
@@ -470,8 +481,8 @@ describe("donation-matching handler", () => {
 
       expectResponse({ Item: pickup }); // GetItemCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "submitPickupCollection",
           arguments: {
             pickupId: "pickup-1",
@@ -482,19 +493,15 @@ describe("donation-matching handler", () => {
             inspectionNotes: "",
             inspectionPhotos: [],
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(409);
       expect(JSON.parse(result.body).error).toContain("cannot be collected");
@@ -532,8 +539,8 @@ describe("donation-matching handler", () => {
       expectResponse({ Item: { ...donation, status: "INSPECTED" } }); // GetItemCommand donation
       expectResponse(createTxError()); // TransactWriteItemsCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "submitPickupCollection",
           arguments: {
             pickupId: "pickup-1",
@@ -544,20 +551,16 @@ describe("donation-matching handler", () => {
             inspectionNotes: "Good condition overall",
             inspectionPhotos: ["pickups/pickup-1/photo1.jpg"],
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result1 = await handler(event as any);
-      const result2 = await handler(event as any);
+      const result1 = await processEvent(event);
+      const result2 = await processEvent(event);
 
       expect(result1.statusCode).toBe(200);
       expect(result2.statusCode).toBe(409);
@@ -589,8 +592,8 @@ describe("donation-matching handler", () => {
       expectResponse({ Item: donation }); // GetItemCommand
       expectResponse({}); // TransactWriteItemsCommand
 
-      const event = {
-        body: JSON.stringify({
+      const event = createTestEvent(
+        {
           operation: "submitPickupCollection",
           arguments: {
             pickupId: "pickup-1",
@@ -601,19 +604,15 @@ describe("donation-matching handler", () => {
             inspectionNotes: "Partial acceptance - some items damaged",
             inspectionPhotos: ["pickups/pickup-1/photo1.jpg"],
           },
-        }),
-        requestContext: {
-          authorizer: {
-            claims: {
-              "cognito:groups": ["VOLUNTEER"],
-              sub: "volunteer-1",
-              email: "volunteer@example.com",
-            },
-          },
         },
-      };
+        {
+          "cognito:groups": "VOLUNTEER",
+          sub: "volunteer-1",
+          email: "volunteer@example.com",
+        }
+      );
 
-      const result = await handler(event as any);
+      const result = await processEvent(event);
 
       expect(result.statusCode).toBe(200);
       const body = JSON.parse(result.body);
